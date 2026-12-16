@@ -57,7 +57,7 @@ def get_sp500_tickers() -> list[str]:
     mapping = get_sp500_names_and_tickers()
     if len(mapping) > 50:
         return sorted(list(mapping.keys()))
-    st.sidebar.warning("S&P 500 da Wikipedia non disponibile; uso lista USA base.")
+    st.warning("S&P 500 da Wikipedia non disponibile; uso lista USA base.")
     return WATCHLIST_USA_BASE
 
 
@@ -96,7 +96,7 @@ def get_nasdaq100_tickers() -> list[str]:
     mapping = get_nasdaq100_names_and_tickers()
     if len(mapping) >= 20:
         return sorted(list(mapping.keys()))
-    st.sidebar.warning("NASDAQ 100 da Wikipedia non disponibile; uso lista USA base.")
+    st.warning("NASDAQ 100 da Wikipedia non disponibile; uso lista USA base.")
     return WATCHLIST_USA_BASE
 
 
@@ -236,8 +236,12 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-# --- SIDEBAR ---
-st.sidebar.header("Parametri")
+# --- MAIN HEADER ---
+st.title("Scanner Azioni — Analoghi Storici a 15 Sedute")
+st.caption(
+    "Confronta la configurazione tecnica attuale di ciascun titolo con i casi storici più simili "
+    "e misura la frequenza di rendimenti >= +10% dopo 15 giorni di borsa."
+)
 
 OPZIONI_MERCATI = [
     "FTSE MIB Completo (40 titoli .MI)",
@@ -247,22 +251,47 @@ OPZIONI_MERCATI = [
     "Personalizzata / Carica File",
 ]
 
-mercati_selezionati = st.sidebar.multiselect(
-    "Seleziona uno o più panieri / mercati",
-    options=OPZIONI_MERCATI,
-    default=["FTSE MIB Completo (40 titoli .MI)"],
-)
+# --- PANNELLO PARAMETRI NELLA SCHERMATA PRINCIPALE ---
+with st.container(border=True):
+    p_col1, p_col2, p_col3, p_col4 = st.columns([2.4, 1, 1.3, 1.1])
 
-uploaded_tickers = []
-if "Personalizzata / Carica File" in mercati_selezionati:
-    uploaded_file = st.sidebar.file_uploader(
-        "Carica file .txt o .csv con i ticker",
-        type=["txt", "csv"],
-    )
-    if uploaded_file is not None:
-        content = uploaded_file.read().decode("utf-8", errors="ignore")
-        uploaded_tickers = parse_tickers(content)
-        st.sidebar.success(f"Caricati {len(uploaded_tickers)} ticker dal file.")
+    with p_col1:
+        mercati_selezionati = st.multiselect(
+            "Paniere / Mercato",
+            options=OPZIONI_MERCATI,
+            default=["FTSE MIB Completo (40 titoli .MI)"],
+        )
+
+    with p_col2:
+        period = st.selectbox(
+            "Storico",
+            options=["3y", "5y", "10y"],
+            index=1,
+        )
+
+    with p_col3:
+        k_neighbors = st.slider(
+            "Analoghi storici (k)",
+            min_value=10,
+            max_value=60,
+            value=30,
+            step=5,
+        )
+
+    with p_col4:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        run_btn = st.button("Avvia analisi", type="primary", use_container_width=True)
+
+    uploaded_tickers: list[str] = []
+    if "Personalizzata / Carica File" in mercati_selezionati:
+        uploaded_file = st.file_uploader(
+            "Carica file .txt o .csv con i ticker",
+            type=["txt", "csv"],
+        )
+        if uploaded_file is not None:
+            content = uploaded_file.read().decode("utf-8", errors="ignore")
+            uploaded_tickers = parse_tickers(content)
+            st.caption(f"Caricati {len(uploaded_tickers)} ticker dal file.")
 
 combined_tickers: list[str] = []
 seen_tickers: set[str] = set()
@@ -286,43 +315,8 @@ for m in mercati_selezionati:
 
 default_list = combined_tickers if combined_tickers else ["ENI.MI", "UCG.MI", "AAPL", "NVDA"]
 
-tickers_text = st.sidebar.text_area(
-    f"Ticker da analizzare ({len(default_list)} selezionati)",
-    value=", ".join(default_list),
-    height=130,
-)
-
-period = st.sidebar.selectbox(
-    "Storico da analizzare",
-    options=["3y", "5y", "10y"],
-    index=1,
-)
-
-k_neighbors = st.sidebar.slider(
-    "Numero di analoghi storici (k)",
-    min_value=10,
-    max_value=60,
-    value=30,
-    step=5,
-)
-
-st.sidebar.markdown("---")
-st.sidebar.subheader("Filtri Risultati")
-min_prob = st.sidebar.slider("Prob. minima >= +10% (%)", 0, 80, 0, step=5)
-max_dist = st.sidebar.slider("Dist. Media massima (qualità match)", 0.5, 5.0, 3.0, step=0.1)
-min_p10 = st.sidebar.slider("Rischio P10 minimo (%)", -40, 0, -40, step=2)
-
-run_btn = st.sidebar.button("Avvia analisi", type="primary", use_container_width=True)
-
-# --- MAIN AREA ---
-st.title("Scanner Azioni — Analoghi Storici a 15 Sedute")
-st.caption(
-    "Confronta la configurazione tecnica attuale di ciascun titolo con i casi storici più simili "
-    "e misura la frequenza di rendimenti >= +10% dopo 15 giorni di borsa."
-)
-
 if run_btn:
-    st.session_state["active_tickers"] = tuple(parse_tickers(tickers_text))
+    st.session_state["active_tickers"] = tuple(default_list)
     st.session_state["active_period"] = period
     st.session_state["active_k"] = k_neighbors
 
@@ -338,29 +332,38 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
     else:
         df_res = ensure_result_schema(pd.DataFrame(raw_results))
 
-        f_col1, f_col2, f_col3 = st.columns([1, 1, 1])
-        mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
-        qualita_disponibili = ["Alta", "Media", "Bassa"]
-        rischio_disponibili = ["Basso", "Medio", "Alto"]
+        with st.expander("Filtri risultati", expanded=True):
+            f_top1, f_top2, f_top3 = st.columns([1, 1, 1])
+            mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
+            qualita_disponibili = ["Alta", "Media", "Bassa"]
+            rischio_disponibili = ["Basso", "Medio", "Alto"]
 
-        with f_col1:
-            filtro_mercati = st.multiselect(
-                "Filtra per Mercato",
-                options=mercati_disponibili,
-                default=mercati_disponibili,
-            )
-        with f_col2:
-            filtro_qualita = st.multiselect(
-                "Filtra per Qualità Match",
-                options=qualita_disponibili,
-                default=qualita_disponibili,
-            )
-        with f_col3:
-            filtro_rischio = st.multiselect(
-                "Filtra per Profilo Rischio",
-                options=rischio_disponibili,
-                default=rischio_disponibili,
-            )
+            with f_top1:
+                filtro_mercati = st.multiselect(
+                    "Mercato",
+                    options=mercati_disponibili,
+                    default=mercati_disponibili,
+                )
+            with f_top2:
+                filtro_qualita = st.multiselect(
+                    "Qualità Match",
+                    options=qualita_disponibili,
+                    default=qualita_disponibili,
+                )
+            with f_top3:
+                filtro_rischio = st.multiselect(
+                    "Profilo Rischio",
+                    options=rischio_disponibili,
+                    default=rischio_disponibili,
+                )
+
+            f_bot1, f_bot2, f_bot3 = st.columns([1, 1, 1])
+            with f_bot1:
+                min_prob = st.slider("Prob. minima >= +10% (%)", 0, 80, 0, step=5)
+            with f_bot2:
+                max_dist = st.slider("Dist. Media massima", 0.5, 5.0, 3.0, step=0.1)
+            with f_bot3:
+                min_p10 = st.slider("Rischio P10 minimo (%)", -40, 0, -40, step=2)
 
         mask = (
             df_res["Mercato"].isin(filtro_mercati)
@@ -562,7 +565,7 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
         else:
             st.info(
                 "Nessun titolo soddisfa i filtri attivi. Prova ad allargare "
-                "i cursori nella barra a sinistra (Prob. minima, Dist. Media massima o Rischio P10)."
+                "i cursori nei filtri (Prob. minima, Dist. Media massima o Rischio P10)."
             )
 else:
-    st.info("Seleziona uno o più mercati nella barra a sinistra e clicca su **Avvia analisi**.")
+    st.info("Seleziona uno o più panieri qui sopra e clicca su **Avvia analisi**.")
