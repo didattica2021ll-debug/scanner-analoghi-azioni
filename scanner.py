@@ -1,177 +1,200 @@
 import numpy as np
 import pandas as pd
 import yfinance as yf
-from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
-
-HORIZON_DAYS = 15  # ~3 settimane di borsa
-TARGET_RETURN = 0.10  # +10%
-K_NEIGHBORS = 30  # analoghi storici da confrontare
+from sklearn.neighbors import NearestNeighbors
 
 
-def compute_rsi(series: pd.Series, period: int = 14) -> pd.Series:
-    delta = series.diff()
-    gain = delta.clip(lower=0).rolling(period).mean()
-    loss = (-delta.clip(upper=0)).rolling(period).mean()
+NOMI_FTSE_MIB = {
+    "A2A.MI": "A2A",
+    "AMP.MI": "Amplifon",
+    "AZM.MI": "Azimut",
+    "BAMI.MI": "Banco BPM",
+    "BGN.MI": "Banca Generali",
+    "BMED.MI": "Banca Mediolanum",
+    "BMPS.MI": "Banca Monte dei Paschi",
+    "BPE.MI": "BPER Banca",
+    "BZU.MI": "Buzzi",
+    "CPR.MI": "Campari",
+    "DIA.MI": "DiaSorin",
+    "ENEL.MI": "Enel",
+    "ENI.MI": "Eni",
+    "ERG.MI": "ERG",
+    "FBK.MI": "FinecoBank",
+    "G.MI": "Generali",
+    "HER.MI": "Hera",
+    "IG.MI": "Italgas",
+    "INW.MI": "INWIT",
+    "IP.MI": "Interpump Group",
+    "ISP.MI": "Intesa Sanpaolo",
+    "IVG.MI": "Iveco Group",
+    "LDO.MI": "Leonardo",
+    "MB.MI": "Mediobanca",
+    "MONC.MI": "Moncler",
+    "NEXI.MI": "Nexi",
+    "PIRC.MI": "Pirelli",
+    "PRY.MI": "Prysmian",
+    "PST.MI": "Poste Italiane",
+    "RACE.MI": "Ferrari",
+    "REC.MI": "Recordati",
+    "SPM.MI": "Saipem",
+    "SRG.MI": "Snam",
+    "STLAM.MI": "Stellantis",
+    "STM.MI": "STMicroelectronics",
+    "TEN.MI": "Tenaris",
+    "TIT.MI": "Telecom Italia",
+    "TRN.MI": "Terna",
+    "UCG.MI": "UniCredit",
+    "UNI.MI": "Unipol",
+}
+
+
+def compute_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Calcola gli indicatori tecnici normalizzati per il confronto storico."""
+    data = df.copy()
+    close = data["Close"]
+    high = data["High"]
+    low = data["Low"]
+    volume = data["Volume"]
+
+    data["ret_5"] = close.pct_change(5)
+    data["ret_10"] = close.pct_change(10)
+    data["ret_20"] = close.pct_change(20)
+
+    sma_20 = close.rolling(20).mean()
+    sma_50 = close.rolling(50).mean()
+    data["dist_sma20"] = (close - sma_20) / sma_20
+    data["dist_sma50"] = (close - sma_50) / sma_50
+
+    delta = close.diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss.replace(0, np.nan)
-    return 100 - (100 / (1 + rs))
+    data["rsi_14"] = 100 - (100 / (1 + rs))
 
-
-def build_features(df: pd.DataFrame) -> pd.DataFrame:
-    out = pd.DataFrame(index=df.index)
-    close = df["Close"]
-    high = df["High"]
-    low = df["Low"]
-    vol = df["Volume"]
-
-    # Feature normalizzate (adimensionali)
-    out["ret_5d"] = close.pct_change(5)
-    out["ret_10d"] = close.pct_change(10)
-    out["ret_20d"] = close.pct_change(20)
-    out["dist_sma20"] = (close / close.rolling(20).mean()) - 1
-    out["dist_sma50"] = (close / close.rolling(50).mean()) - 1
-    out["rsi_14"] = compute_rsi(close, 14)
-
-    # Volatilita' giornaliera normalizzata
+    prev_close = close.shift(1)
     tr = pd.concat(
-        [high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()],
+        [
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs(),
+        ],
         axis=1,
     ).max(axis=1)
-    out["atr_pct_14"] = tr.rolling(14).mean() / close
+    atr_14 = tr.rolling(14).mean()
+    data["atr_pct"] = atr_14 / close
 
-    # Volume relativo alla media a 20 giorni
-    out["vol_ratio_20"] = vol / vol.rolling(20).mean().replace(0, np.nan)
+    vol_sma20 = volume.rolling(20).mean()
+    data["rel_vol"] = volume / vol_sma20.replace(0, np.nan)
 
-    # Target futuro: rendimento a 15 sedute (solo per righe con futuro noto)
-    future_ret = close.shift(-HORIZON_DAYS) / close - 1
-    out["future_ret_15d"] = future_ret
-    out["hit_10pct"] = np.where(
-        future_ret.notna(), (future_ret >= TARGET_RETURN).astype(float), np.nan
-    )
+    data["fwd_ret_15"] = close.shift(-15) / close - 1.0
 
-    return out
+    return data
 
 
-def get_ticker_name(ticker: str) -> str:
-    """Recupera il nome completo del titolo tramite yfinance."""
-    try:
-        info = yf.Ticker(ticker).info or {}
-        return info.get("longName") or info.get("shortName") or ticker
-    except Exception:
-        return ticker
+FEATURE_COLS = [
+    "ret_5",
+    "ret_10",
+    "ret_20",
+    "dist_sma20",
+    "dist_sma50",
+    "rsi_14",
+    "atr_pct",
+    "rel_vol",
+]
 
 
-def scan_tickers(tickers: list[str], period: str = "5y") -> pd.DataFrame:
-    feature_cols = [
-        "ret_5d",
-        "ret_10d",
-        "ret_20d",
-        "dist_sma20",
-        "dist_sma50",
-        "rsi_14",
-        "atr_pct_14",
-        "vol_ratio_20",
-    ]
+def analyze_single_df(ticker: str, df: pd.DataFrame, k: int = 30) -> dict | None:
+    """Esegue la ricerca dei k analoghi storici su un singolo DataFrame OHLCV."""
+    if df is None or df.empty or len(df) < 120:
+        return None
 
-    historical_rows = []
-    latest_snapshots = {}
-    histories = {}
+    feat_df = compute_features(df)
 
-    # threads=False evita il blocco SQLite 'database is locked' su Windows
+    latest_row = feat_df.iloc[[-1]]
+    if latest_row[FEATURE_COLS].isna().any(axis=1).iloc[0]:
+        return None
+
+    hist_df = feat_df.iloc[:-15].dropna(subset=FEATURE_COLS + ["fwd_ret_15"])
+    if len(hist_df) < max(k + 5, 60):
+        return None
+
+    scaler = StandardScaler()
+    X_hist = scaler.fit_transform(hist_df[FEATURE_COLS])
+    X_curr = scaler.transform(latest_row[FEATURE_COLS])
+
+    n_neighbors = min(k, len(hist_df))
+    nn = NearestNeighbors(n_neighbors=n_neighbors, metric="euclidean")
+    nn.fit(X_hist)
+    distances, indices = nn.kneighbors(X_curr)
+
+    neighbors = hist_df.iloc[indices[0]]
+    fwd_returns = neighbors["fwd_ret_15"].values
+
+    prob_10 = float(np.mean(fwd_returns >= 0.10) * 100.0)
+    mean_ret = float(np.mean(fwd_returns) * 100.0)
+    median_ret = float(np.median(fwd_returns) * 100.0)
+    p10_risk = float(np.percentile(fwd_returns, 10) * 100.0)
+    avg_dist = float(np.mean(distances[0]))
+    last_price = float(df["Close"].iloc[-1])
+
+    analog_details = pd.DataFrame(
+        {
+            "Data": neighbors.index.strftime("%Y-%m-%d"),
+            "Distanza": np.round(distances[0], 3),
+            "Rend. 15gg (%)": np.round(fwd_returns * 100.0, 2),
+        }
+    ).sort_values("Distanza")
+
+    return {
+        "Ticker": ticker,
+        "Azienda": NOMI_FTSE_MIB.get(ticker, ticker),
+        "Prezzo": round(last_price, 2),
+        "Prob. >= +10%": round(prob_10, 1),
+        "Rend. Medio 15gg": round(mean_ret, 2),
+        "Rend. Mediano 15gg": round(median_ret, 2),
+        "Rischio P10": round(p10_risk, 2),
+        "Dist. Media": round(avg_dist, 3),
+        "Analoghi": analog_details,
+    }
+
+
+def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataFrame]:
+    """Scarica i dati OHLCV per un blocco di ticker in una sola chiamata."""
+    if not tickers:
+        return {}
+
     raw = yf.download(
-        tickers,
+        tickers=tickers,
         period=period,
+        interval="1d",
         group_by="ticker",
         auto_adjust=True,
+        threads=True,
         progress=False,
-        threads=False,
     )
 
-    for ticker in tickers:
+    result = {}
+    if raw is None or raw.empty:
+        return result
+
+    if len(tickers) == 1:
+        t = tickers[0]
+        if isinstance(raw.columns, pd.MultiIndex):
+            sub = raw[t].dropna(how="all")
+        else:
+            sub = raw.dropna(how="all")
+        if not sub.empty:
+            result[t] = sub
+        return result
+
+    for t in tickers:
         try:
-            df_t = raw[ticker] if len(tickers) > 1 else raw
-            df_t = df_t.dropna(subset=["Close", "High", "Low", "Volume"])
-            if len(df_t) < 100:
-                continue
-
-            hist_chart = pd.DataFrame(index=df_t.index)
-            hist_chart["Close"] = df_t["Close"]
-            hist_chart["SMA20"] = df_t["Close"].rolling(20).mean()
-            hist_chart["SMA50"] = df_t["Close"].rolling(50).mean()
-            histories[ticker] = hist_chart
-
-            feat = build_features(df_t)
-
-            # Dataset storico validato (ha sia feature che esito futuro a 15gg)
-            hist_valid = feat.dropna(subset=feature_cols + ["future_ret_15d", "hit_10pct"]).copy()
-            hist_valid["ticker"] = ticker
-            historical_rows.append(hist_valid)
-
-            # Ultima osservazione disponibile per il segnale odierno
-            latest_valid = feat.dropna(subset=feature_cols).tail(1)
-            if not latest_valid.empty:
-                latest_snapshots[ticker] = latest_valid[feature_cols].iloc[0]
+            if t in raw.columns.get_level_values(0):
+                sub = raw[t].dropna(how="all")
+                if not sub.empty and "Close" in sub.columns:
+                    result[t] = sub
         except Exception:
             continue
 
-    if not historical_rows or not latest_snapshots:
-        return pd.DataFrame()
-
-    hist_df = pd.concat(historical_rows)
-    scaler = StandardScaler()
-    X_hist_scaled = scaler.fit_transform(hist_df[feature_cols])
-
-    nn = NearestNeighbors(n_neighbors=min(K_NEIGHBORS, len(hist_df)), metric="euclidean")
-    nn.fit(X_hist_scaled)
-
-    results = []
-    for ticker, snap in latest_snapshots.items():
-        X_curr_scaled = scaler.transform(snap.to_frame().T)
-        distances, indices = nn.kneighbors(X_curr_scaled)
-        analogs = hist_df.iloc[indices[0]]
-        analog_rets = analogs["future_ret_15d"]
-        full_name = get_ticker_name(ticker)
-
-        results.append(
-            {
-                "ticker": ticker,
-                "name": full_name,
-                "prob_ge_10pct": analogs["hit_10pct"].mean(),
-                "avg_ret_15d": analog_rets.mean(),
-                "median_ret_15d": analog_rets.median(),
-                "p10_ret_15d": float(np.percentile(analog_rets, 10)),
-                "avg_dist": float(np.mean(distances[0])),
-                "n_analogs": len(analogs),
-                "analog_rets_pct": (analog_rets * 100).tolist(),
-                "price_history": histories[ticker],
-            }
-        )
-
-    out_df = pd.DataFrame(results).sort_values(
-        by=["prob_ge_10pct", "median_ret_15d"], ascending=False
-    )
-    return out_df.reset_index(drop=True)
-
-
-if __name__ == "__main__":
-    watchlist_milano = [
-        "ENI.MI", "ENEL.MI", "ISP.MI", "UCG.MI", "RACE.MI", "STLAM.MI",
-        "LDO.MI", "PRY.MI", "G.MI", "TEN.MI", "STM.MI", "MONC.MI",
-    ]
-    watchlist_usa = ["AAPL", "MSFT", "NVDA", "AMD", "AMZN", "META", "TSLA", "JPM"]
-
-    ranking = scan_tickers(watchlist_milano + watchlist_usa, period="5y")
-    if ranking.empty:
-        print("Nessun dato disponibile.")
-    else:
-        cols = [
-            "ticker", "name", "prob_ge_10pct", "avg_ret_15d",
-            "median_ret_15d", "p10_ret_15d", "avg_dist", "n_analogs",
-        ]
-        display_df = ranking[cols].copy()
-        display_df["prob_ge_10pct"] = (display_df["prob_ge_10pct"] * 100).map("{:.1f}%".format)
-        display_df["avg_ret_15d"] = (display_df["avg_ret_15d"] * 100).map("{:+.2f}%".format)
-        display_df["median_ret_15d"] = (display_df["median_ret_15d"] * 100).map("{:+.2f}%".format)
-        display_df["p10_ret_15d"] = (display_df["p10_ret_15d"] * 100).map("{:+.2f}%".format)
-        display_df["avg_dist"] = display_df["avg_dist"].map("{:.2f}".format)
-        print(display_df.to_string(index=False))
+    return result

@@ -1,140 +1,249 @@
+import re
+import requests
 import pandas as pd
 import streamlit as st
-from scanner import scan_tickers
+from scanner import NOMI_FTSE_MIB, download_batch, analyze_single_df
 
-st.set_page_config(page_title="Scanner Analoghi Storici (+10% in 3 sett.)", layout="wide")
+st.set_page_config(
+    page_title="Scanner Azioni — Analoghi Storici",
+    layout="wide",
+)
 
+FTSE_MIB_TICKERS = sorted(list(NOMI_FTSE_MIB.keys()))
+
+WATCHLIST_USA_BASE = [
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA",
+    "AMD", "AVGO", "NFLX", "CRM", "PLTR", "COIN", "UBER",
+]
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_sp500_tickers() -> list[str]:
+    """Recupera l'elenco aggiornato dei componenti S&P 500 da Wikipedia."""
+    try:
+        url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        resp = requests.get(url, headers=headers, timeout=10)
+        tables = pd.read_html(resp.text)
+        df = tables[0]
+        tickers = [str(s).replace(".", "-").strip() for s in df["Symbol"].tolist()]
+        return sorted(list(set(tickers)))
+    except Exception:
+        return WATCHLIST_USA_BASE
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_nasdaq100_tickers() -> list[str]:
+    """Recupera l'elenco aggiornato dei componenti NASDAQ 100 da Wikipedia."""
+    try:
+        url = "https://en.wikipedia.org/wiki/Nasdaq-100"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        resp = requests.get(url, headers=headers, timeout=10)
+        tables = pd.read_html(resp.text)
+        for tbl in tables:
+            cols = [str(c) for c in tbl.columns]
+            if "Ticker" in cols:
+                tickers = [str(s).replace(".", "-").strip() for s in tbl["Ticker"].tolist()]
+                return sorted(list(set(tickers)))
+            if "Symbol" in cols:
+                tickers = [str(s).replace(".", "-").strip() for s in tbl["Symbol"].tolist()]
+                return sorted(list(set(tickers)))
+        return WATCHLIST_USA_BASE
+    except Exception:
+        return WATCHLIST_USA_BASE
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def run_full_scan(tickers_tuple: tuple[str, ...], period: str, k: int) -> list[dict]:
+    """Esegue la scansione a blocchi di 50 titoli con cache di 1 ora."""
+    tickers = list(tickers_tuple)
+    batch_size = 50
+    results = []
+
+    progress_bar = st.progress(0, text="Avvio download dati...")
+    total = len(tickers)
+
+    for start in range(0, total, batch_size):
+        batch = tickers[start : start + batch_size]
+        pct = min(start / max(total, 1), 0.99)
+        progress_bar.progress(
+            pct,
+            text=f"Analisi blocco {start + 1}–{min(start + batch_size, total)} di {total} titoli...",
+        )
+
+        data_map = download_batch(batch, period=period)
+        for t in batch:
+            df = data_map.get(t)
+            if df is not None:
+                res = analyze_single_df(t, df, k=k)
+                if res is not None:
+                    results.append(res)
+
+    progress_bar.empty()
+    return results
+
+
+def parse_tickers(raw_text: str) -> list[str]:
+    tokens = re.split(r"[,;\s\n\r]+", raw_text.upper().strip())
+    seen = set()
+    clean = []
+    for tok in tokens:
+        if tok and tok not in seen:
+            seen.add(tok)
+            clean.append(tok)
+    return clean
+
+
+# --- SIDEBAR ---
+st.sidebar.header("Parametri")
+
+OPZIONI_MERCATI = [
+    "FTSE MIB Completo (40 titoli .MI)",
+    "NASDAQ 100 (USA)",
+    "S&P 500 Completo (500 titoli USA)",
+    "Watchlist USA Rapida",
+    "Personalizzata / Carica File",
+]
+
+mercati_selezionati = st.sidebar.multiselect(
+    "Seleziona uno o più panieri / mercati",
+    options=OPZIONI_MERCATI,
+    default=["FTSE MIB Completo (40 titoli .MI)"],
+)
+
+uploaded_tickers = []
+if "Personalizzata / Carica File" in mercati_selezionati:
+    uploaded_file = st.sidebar.file_uploader(
+        "Carica file .txt o .csv con i ticker",
+        type=["txt", "csv"],
+    )
+    if uploaded_file is not None:
+        content = uploaded_file.read().decode("utf-8", errors="ignore")
+        uploaded_tickers = parse_tickers(content)
+        st.sidebar.success(f"Caricati {len(uploaded_tickers)} ticker dal file.")
+
+combined_tickers: list[str] = []
+seen_tickers: set[str] = set()
+
+for m in mercati_selezionati:
+    if m == "FTSE MIB Completo (40 titoli .MI)":
+        lista = FTSE_MIB_TICKERS
+    elif m == "NASDAQ 100 (USA)":
+        lista = get_nasdaq100_tickers()
+    elif m == "S&P 500 Completo (500 titoli USA)":
+        lista = get_sp500_tickers()
+    elif m == "Watchlist USA Rapida":
+        lista = WATCHLIST_USA_BASE
+    else:
+        lista = uploaded_tickers
+
+    for t in lista:
+        if t not in seen_tickers:
+            seen_tickers.add(t)
+            combined_tickers.append(t)
+
+default_list = combined_tickers if combined_tickers else ["ENI.MI", "UCG.MI", "AAPL", "NVDA"]
+
+tickers_text = st.sidebar.text_area(
+    f"Ticker da analizzare ({len(default_list)} selezionati)",
+    value=", ".join(default_list),
+    height=130,
+)
+
+period = st.sidebar.selectbox(
+    "Storico da analizzare",
+    options=["3y", "5y", "10y"],
+    index=1,
+)
+
+k_neighbors = st.sidebar.slider(
+    "Numero di analoghi storici (k)",
+    min_value=10,
+    max_value=60,
+    value=30,
+    step=5,
+)
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("Filtri Risultati")
+min_prob = st.sidebar.slider("Prob. minima >= +10% (%)", 0, 80, 0, step=5)
+max_dist = st.sidebar.slider("Dist. Media massima (qualità match)", 0.5, 5.0, 3.0, step=0.1)
+min_p10 = st.sidebar.slider("Rischio P10 minimo (%)", -40, 0, -40, step=2)
+
+run_btn = st.sidebar.button("Avvia analisi", type="primary", use_container_width=True)
+
+# --- MAIN AREA ---
 st.title("Scanner Azioni — Analoghi Storici a 15 Sedute")
 st.caption(
     "Confronta la configurazione tecnica attuale di ciascun titolo con i casi storici più simili "
     "e misura la frequenza di rendimenti >= +10% dopo 15 giorni di borsa."
 )
 
-with st.sidebar:
-    st.header("Parametri")
-    mercato = st.radio(
-        "Selezione rapida watchlist",
-        ["Piazza Affari (.MI)", "USA", "Entrambi (Milano + USA)", "Personalizzata"],
-    )
+if run_btn:
+    st.session_state["active_tickers"] = tuple(parse_tickers(tickers_text))
+    st.session_state["active_period"] = period
+    st.session_state["active_k"] = k_neighbors
 
-    milano_default = "ENI.MI, ENEL.MI, ISP.MI, UCG.MI, RACE.MI, STLAM.MI, LDO.MI, PRY.MI, G.MI, TEN.MI, STM.MI, MONC.MI"
-    usa_default = "AAPL, MSFT, NVDA, AMD, AMZN, META, TSLA, JPM"
+if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
+    tickers_to_run = st.session_state["active_tickers"]
+    p_run = st.session_state["active_period"]
+    k_run = st.session_state["active_k"]
 
-    if mercato == "Piazza Affari (.MI)":
-        default_text = milano_default
-    elif mercato == "USA":
-        default_text = usa_default
-    elif mercato == "Entrambi (Milano + USA)":
-        default_text = f"{milano_default}, {usa_default}"
+    raw_results = run_full_scan(tickers_to_run, p_run, k_run)
+
+    if not raw_results:
+        st.warning("Nessun risultato valido trovato per i ticker selezionati.")
     else:
-        default_text = "ENI.MI, ISP.MI, NVDA, AMD"
-
-    tickers_input = st.text_area(
-        "Ticker da analizzare (separati da virgola)",
-        value=default_text,
-        height=110,
-    )
-
-    period = st.selectbox("Storico da analizzare", ["3y", "5y", "10y"], index=1)
-    k_neighbors = st.slider("Numero di analoghi storici (k)", min_value=10, max_value=80, value=30, step=5)
-
-    avvia = st.button("Avvia analisi", type="primary", use_container_width=True)
-
-if avvia:
-    tickers = [t.strip().upper() for t in tickers_input.split(",") if t.strip()]
-    if not tickers:
-        st.warning("Inserisci almeno un ticker valido.")
-    else:
-        with st.spinner("Scaricamento dati e ricerca degli analoghi storici..."):
-            import scanner as sc
-            sc.K_NEIGHBORS = k_neighbors
-            df_res = scan_tickers(tickers, period=period)
-            st.session_state["scan_results"] = df_res
-
-df_res = st.session_state.get("scan_results")
-
-if df_res is not None:
-    if df_res.empty:
-        st.error("Nessun dato valido restituito. Controlla i ticker o la connessione.")
-    else:
-        top = df_res.iloc[0]
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Top titolo per probabilità", f"{top['name']} ({top['ticker']})")
-        c2.metric("Prob. storica >= +10% (15gg)", f"{top['prob_ge_10pct'] * 100:.1f}%")
-        c3.metric("Rendimento mediano (15gg)", f"{top['median_ret_15d'] * 100:+.2f}%")
-
-        view_df = df_res.copy()
-        view_df["Prob. >= +10%"] = (view_df["prob_ge_10pct"] * 100).map("{:.1f}%".format)
-        view_df["Rend. Medio 15gg"] = (view_df["avg_ret_15d"] * 100).map("{:+.2f}%".format)
-        view_df["Rend. Mediano 15gg"] = (view_df["median_ret_15d"] * 100).map("{:+.2f}%".format)
-        view_df["Rischio P10"] = (view_df["p10_ret_15d"] * 100).map("{:+.2f}%".format)
-        view_df["Dist. Media"] = view_df["avg_dist"].map("{:.2f}".format)
-
-        view_df = view_df.rename(
-            columns={
-                "ticker": "Ticker",
-                "name": "Titolo",
-                "n_analogs": "Analoghi",
-            }
+        df_res = pd.DataFrame(raw_results)
+        df_filtered = df_res[
+            (df_res["Prob. >= +10%"] >= min_prob)
+            & (df_res["Dist. Media"] <= max_dist)
+            & (df_res["Rischio P10"] >= min_p10)
+        ].sort_values(
+            by=["Prob. >= +10%", "Rend. Mediano 15gg"],
+            ascending=[False, False],
         )
-        table_cols = [
+
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Titoli analizzati", len(df_res))
+        col2.metric("Titoli dopo i filtri", len(df_filtered))
+        top_ticker = df_filtered.iloc[0]["Ticker"] if not df_filtered.empty else "—"
+        top_prob = f"{df_filtered.iloc[0]['Prob. >= +10%']}%" if not df_filtered.empty else "—"
+        col3.metric("Miglior opportunità", top_ticker, top_prob)
+
+        cols_display = [
             "Ticker",
-            "Titolo",
+            "Azienda",
+            "Prezzo",
             "Prob. >= +10%",
             "Rend. Medio 15gg",
             "Rend. Mediano 15gg",
             "Rischio P10",
             "Dist. Media",
-            "Analoghi",
         ]
-        view_df = view_df[table_cols]
 
-        st.subheader("Classifica titoli (clicca su una riga per aprire il grafico)")
-        event = st.dataframe(
-            view_df,
+        st.dataframe(
+            df_filtered[cols_display],
             use_container_width=True,
             hide_index=True,
-            on_select="rerun",
-            selection_mode="single-row",
         )
 
-        selected_rows = event.selection.rows if event and event.selection else []
-        default_idx = selected_rows[0] if selected_rows else 0
+        if not df_filtered.empty:
+            st.markdown("### Dettaglio Analoghi Storici per Titolo")
+            selected_ticker = st.selectbox(
+                "Scegli un titolo dalla classifica per ispezionare i singoli episodi storici:",
+                options=df_filtered["Ticker"].tolist(),
+            )
+            detail_row = df_filtered[df_filtered["Ticker"] == selected_ticker].iloc[0]
+            analog_df = detail_row["Analoghi"]
 
-        options = list(range(len(df_res)))
-        chosen_idx = st.selectbox(
-            "Titolo visualizzato nel grafico",
-            options=options,
-            index=default_idx,
-            format_func=lambda i: f"{df_res.iloc[i]['ticker']} — {df_res.iloc[i]['name']}",
-        )
-
-        row_sel = df_res.iloc[chosen_idx]
-        st.divider()
-        st.subheader(f"Grafico — {row_sel['name']} ({row_sel['ticker']})")
-
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Rend. Mediano 15gg", f"{row_sel['median_ret_15d'] * 100:+.2f}%")
-        m2.metric("Rischio P10 (15gg)", f"{row_sel['p10_ret_15d'] * 100:+.2f}%")
-        m3.metric("Distanza media analoghi", f"{row_sel['avg_dist']:.2f}")
-
-        col_chart1, col_chart2 = st.columns([2, 1])
-
-        with col_chart1:
-            st.caption("Prezzo di chiusura e medie mobili (SMA 20 e SMA 50)")
-            st.line_chart(row_sel["price_history"], height=340)
-
-        with col_chart2:
-            st.caption("Rendimenti a 15 giorni (%) nei casi analoghi")
-            bins = pd.cut(row_sel["analog_rets_pct"], bins=8)
-            dist = bins.value_counts().sort_index()
-            dist_df = pd.DataFrame({"Casi": dist.values}, index=[str(b) for b in dist.index])
-            st.bar_chart(dist_df, height=340)
-
-        csv_data = view_df.to_csv(index=False).encode("utf-8")
-        st.download_button(
-            label="Scarica risultati in CSV",
-            data=csv_data,
-            file_name="scanner_analoghi_15gg.csv",
-            mime="text/csv",
-        )
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                st.bar_chart(
+                    analog_df.set_index("Data")["Rend. 15gg (%)"],
+                    use_container_width=True,
+                )
+            with c2:
+                st.dataframe(analog_df, use_container_width=True, hide_index=True)
+else:
+    st.info("Seleziona uno o più mercati nella barra a sinistra e clicca su **Avvia analisi**.")
