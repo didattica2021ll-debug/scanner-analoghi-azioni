@@ -3,6 +3,7 @@ import re
 import requests
 import pandas as pd
 import streamlit as st
+import yfinance as yf
 from scanner import NOMI_FTSE_MIB, download_batch, analyze_single_df
 
 st.set_page_config(
@@ -19,8 +20,8 @@ WATCHLIST_USA_BASE = [
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def get_sp500_tickers() -> list[str]:
-    """Recupera l'elenco aggiornato dei componenti S&P 500 da Wikipedia."""
+def get_sp500_names_and_tickers() -> dict[str, str]:
+    """Recupera ticker e nome esteso dei componenti S&P 500 da Wikipedia."""
     try:
         url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
         headers = {
@@ -30,17 +31,30 @@ def get_sp500_tickers() -> list[str]:
         resp.raise_for_status()
         tables = pd.read_html(io.StringIO(resp.text))
         df = tables[0]
-        tickers = [str(s).replace(".", "-").strip().upper() for s in df["Symbol"].tolist()]
-        cleaned = sorted(list(set(t for t in tickers if t and t != "NAN")))
-        return cleaned if len(cleaned) > 50 else WATCHLIST_USA_BASE
-    except Exception as e:
-        st.sidebar.warning(f"S&P 500 da Wikipedia non disponibile ({e}); uso lista USA base.")
-        return WATCHLIST_USA_BASE
+        mapping: dict[str, str] = {}
+        for _, row in df.iterrows():
+            sym = str(row.get("Symbol", "")).replace(".", "-").strip().upper()
+            sec = str(row.get("Security", "")).strip()
+            if sym and sym != "NAN":
+                mapping[sym] = sec if sec and sec != "NAN" else sym
+        return mapping
+    except Exception:
+        return {}
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def get_nasdaq100_tickers() -> list[str]:
-    """Recupera l'elenco aggiornato dei componenti NASDAQ 100 da Wikipedia."""
+def get_sp500_tickers() -> list[str]:
+    """Recupera l'elenco aggiornato dei componenti S&P 500 da Wikipedia."""
+    mapping = get_sp500_names_and_tickers()
+    if len(mapping) > 50:
+        return sorted(list(mapping.keys()))
+    st.sidebar.warning("S&P 500 da Wikipedia non disponibile; uso lista USA base.")
+    return WATCHLIST_USA_BASE
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_nasdaq100_names_and_tickers() -> dict[str, str]:
+    """Recupera ticker e nome esteso dei componenti NASDAQ 100 da Wikipedia."""
     try:
         url = "https://en.wikipedia.org/wiki/Nasdaq-100"
         headers = {
@@ -51,22 +65,65 @@ def get_nasdaq100_tickers() -> list[str]:
         tables = pd.read_html(io.StringIO(resp.text))
         for tbl in tables:
             cols = [str(c).strip() for c in tbl.columns]
-            col_target = "Ticker" if "Ticker" in cols else ("Symbol" if "Symbol" in cols else None)
-            if col_target:
-                tickers = [str(s).replace(".", "-").strip().upper() for s in tbl[col_target].tolist()]
-                cleaned = sorted(list(set(t for t in tickers if t and t != "NAN")))
-                if len(cleaned) >= 20:
-                    return cleaned
-        return WATCHLIST_USA_BASE
-    except Exception as e:
-        st.sidebar.warning(f"NASDAQ 100 da Wikipedia non disponibile ({e}); uso lista USA base.")
-        return WATCHLIST_USA_BASE
+            col_ticker = "Ticker" if "Ticker" in cols else ("Symbol" if "Symbol" in cols else None)
+            col_name = next((c for c in cols if c in ["Company", "Name", "Security"]), None)
+            if col_ticker:
+                mapping: dict[str, str] = {}
+                for _, row in tbl.iterrows():
+                    sym = str(row.get(col_ticker, "")).replace(".", "-").strip().upper()
+                    comp = str(row.get(col_name, "")).strip() if col_name else sym
+                    if sym and sym != "NAN":
+                        mapping[sym] = comp if comp and comp != "NAN" else sym
+                if len(mapping) >= 20:
+                    return mapping
+        return {}
+    except Exception:
+        return {}
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_nasdaq100_tickers() -> list[str]:
+    """Recupera l'elenco aggiornato dei componenti NASDAQ 100 da Wikipedia."""
+    mapping = get_nasdaq100_names_and_tickers()
+    if len(mapping) >= 20:
+        return sorted(list(mapping.keys()))
+    st.sidebar.warning("NASDAQ 100 da Wikipedia non disponibile; uso lista USA base.")
+    return WATCHLIST_USA_BASE
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
+    """Restituisce il nome esteso per ciascun ticker usando dizionari noti e fallback yfinance."""
+    known_names: dict[str, str] = {}
+    known_names.update(NOMI_FTSE_MIB)
+    known_names.update(get_sp500_names_and_tickers())
+    known_names.update(get_nasdaq100_names_and_tickers())
+
+    resolved: dict[str, str] = {}
+    missing: list[str] = []
+
+    for t in tickers_tuple:
+        if t in known_names and known_names[t] != t:
+            resolved[t] = known_names[t]
+        else:
+            missing.append(t)
+
+    for t in missing:
+        try:
+            info = yf.Ticker(t).info or {}
+            name = info.get("longName") or info.get("shortName") or t
+            resolved[t] = str(name).strip()
+        except Exception:
+            resolved[t] = t
+
+    return resolved
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def run_full_scan(tickers_tuple: tuple[str, ...], period: str, k: int) -> list[dict]:
     """Esegue la scansione a blocchi di 50 titoli con cache di 1 ora."""
     tickers = list(tickers_tuple)
+    names_map = resolve_company_names(tickers_tuple)
     batch_size = 50
     results = []
 
@@ -85,7 +142,7 @@ def run_full_scan(tickers_tuple: tuple[str, ...], period: str, k: int) -> list[d
         for t in batch:
             df = data_map.get(t)
             if df is not None:
-                res = analyze_single_df(t, df, k=k)
+                res = analyze_single_df(t, df, k=k, company_name=names_map.get(t, t))
                 if res is not None:
                     results.append(res)
 

@@ -6,46 +6,46 @@ from sklearn.neighbors import NearestNeighbors
 
 
 NOMI_FTSE_MIB = {
-    "A2A.MI": "A2A",
-    "AMP.MI": "Amplifon",
-    "AZM.MI": "Azimut",
-    "BAMI.MI": "Banco BPM",
-    "BGN.MI": "Banca Generali",
-    "BMED.MI": "Banca Mediolanum",
-    "BMPS.MI": "Banca Monte dei Paschi",
-    "BPE.MI": "BPER Banca",
-    "BZU.MI": "Buzzi",
-    "CPR.MI": "Campari",
-    "DIA.MI": "DiaSorin",
-    "ENEL.MI": "Enel",
-    "ENI.MI": "Eni",
-    "ERG.MI": "ERG",
-    "FBK.MI": "FinecoBank",
-    "G.MI": "Generali",
-    "HER.MI": "Hera",
-    "IG.MI": "Italgas",
-    "INW.MI": "INWIT",
-    "IP.MI": "Interpump Group",
-    "ISP.MI": "Intesa Sanpaolo",
-    "IVG.MI": "Iveco Group",
-    "LDO.MI": "Leonardo",
-    "MB.MI": "Mediobanca",
-    "MONC.MI": "Moncler",
-    "NEXI.MI": "Nexi",
-    "PIRC.MI": "Pirelli",
-    "PRY.MI": "Prysmian",
-    "PST.MI": "Poste Italiane",
-    "RACE.MI": "Ferrari",
-    "REC.MI": "Recordati",
-    "SPM.MI": "Saipem",
-    "SRG.MI": "Snam",
-    "STLAM.MI": "Stellantis",
-    "STM.MI": "STMicroelectronics",
-    "TEN.MI": "Tenaris",
-    "TIT.MI": "Telecom Italia",
-    "TRN.MI": "Terna",
-    "UCG.MI": "UniCredit",
-    "UNI.MI": "Unipol",
+    "A2A.MI": "A2A S.p.A.",
+    "AMP.MI": "Amplifon S.p.A.",
+    "AZM.MI": "Azimut Holding S.p.A.",
+    "BAMI.MI": "Banco BPM S.p.A.",
+    "BGN.MI": "Banca Generali S.p.A.",
+    "BMED.MI": "Banca Mediolanum S.p.A.",
+    "BMPS.MI": "Banca Monte dei Paschi di Siena S.p.A.",
+    "BPE.MI": "BPER Banca S.p.A.",
+    "BZU.MI": "Buzzi S.p.A.",
+    "CPR.MI": "Davide Campari-Milano N.V.",
+    "DIA.MI": "DiaSorin S.p.A.",
+    "ENEL.MI": "Enel S.p.A.",
+    "ENI.MI": "Eni S.p.A.",
+    "ERG.MI": "ERG S.p.A.",
+    "FBK.MI": "FinecoBank Banca Fineco S.p.A.",
+    "G.MI": "Assicurazioni Generali S.p.A.",
+    "HER.MI": "Hera S.p.A.",
+    "IG.MI": "Italgas S.p.A.",
+    "INW.MI": "Infrastrutture Wireless Italiane S.p.A.",
+    "IP.MI": "Interpump Group S.p.A.",
+    "ISP.MI": "Intesa Sanpaolo S.p.A.",
+    "IVG.MI": "Iveco Group N.V.",
+    "LDO.MI": "Leonardo S.p.A.",
+    "MB.MI": "Mediobanca Banca di Credito Finanziario S.p.A.",
+    "MONC.MI": "Moncler S.p.A.",
+    "NEXI.MI": "Nexi S.p.A.",
+    "PIRC.MI": "Pirelli & C. S.p.A.",
+    "PRY.MI": "Prysmian S.p.A.",
+    "PST.MI": "Poste Italiane S.p.A.",
+    "RACE.MI": "Ferrari N.V.",
+    "REC.MI": "Recordati Industria Chimica e Farmaceutica S.p.A.",
+    "SPM.MI": "Saipem S.p.A.",
+    "SRG.MI": "Snam S.p.A.",
+    "STLAM.MI": "Stellantis N.V.",
+    "STM.MI": "STMicroelectronics N.V.",
+    "TEN.MI": "Tenaris S.A.",
+    "TIT.MI": "Telecom Italia S.p.A.",
+    "TRN.MI": "Terna - Rete Elettrica Nazionale S.p.A.",
+    "UCG.MI": "UniCredit S.p.A.",
+    "UNI.MI": "Unipol Assicurazioni S.p.A.",
 }
 
 
@@ -104,7 +104,12 @@ FEATURE_COLS = [
 ]
 
 
-def analyze_single_df(ticker: str, df: pd.DataFrame, k: int = 30) -> dict | None:
+def analyze_single_df(
+    ticker: str,
+    df: pd.DataFrame,
+    k: int = 30,
+    company_name: str | None = None,
+) -> dict | None:
     """Esegue la ricerca dei k analoghi storici su un singolo DataFrame OHLCV."""
     if df is None or df.empty or len(df) < 120:
         return None
@@ -146,9 +151,11 @@ def analyze_single_df(ticker: str, df: pd.DataFrame, k: int = 30) -> dict | None
         }
     ).sort_values("Distanza")
 
+    resolved_name = company_name or NOMI_FTSE_MIB.get(ticker, ticker)
+
     return {
         "Ticker": ticker,
-        "Azienda": NOMI_FTSE_MIB.get(ticker, ticker),
+        "Azienda": resolved_name,
         "Prezzo": round(last_price, 2),
         "Prob. >= +10%": round(prob_10, 1),
         "Rend. Medio 15gg": round(mean_ret, 2),
