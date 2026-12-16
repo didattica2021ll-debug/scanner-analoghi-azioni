@@ -463,11 +463,25 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                 ):
                     plot_df = analog_df.copy()
                     plot_df["Data_str"] = plot_df["Data"].astype(str)
-                    plot_df["Esito"] = plot_df["Rend. 15gg (%)"].apply(
+
+                    rend_clean = (
+                        plot_df["Rend. 15gg (%)"]
+                        .astype(str)
+                        .str.replace("%", "", regex=False)
+                        .str.replace(",", ".", regex=False)
+                        .str.strip()
+                    )
+                    plot_df["Rend_num"] = pd.to_numeric(rend_clean, errors="coerce")
+                    plot_df = plot_df.dropna(subset=["Rend_num"])
+
+                    plot_df["Esito"] = plot_df["Rend_num"].apply(
                         lambda x: "Target (>= +10%)"
                         if x >= 10
                         else ("Positivo (0%..+10%)" if x >= 0 else "Negativo (< 0%)")
                     )
+
+                    y_min = min(-5.0, float(plot_df["Rend_num"].min()) * 1.1)
+                    y_max = max(12.0, float(plot_df["Rend_num"].max()) * 1.1)
 
                     bars = (
                         alt.Chart(plot_df)
@@ -480,8 +494,9 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                                 axis=alt.Axis(labelAngle=-35),
                             ),
                             y=alt.Y(
-                                "Rend. 15gg (%):Q",
+                                "Rend_num:Q",
                                 title="Rendimento a 15 sedute (%)",
+                                scale=alt.Scale(domain=[y_min, y_max]),
                             ),
                             color=alt.Color(
                                 "Esito:N",
@@ -498,7 +513,7 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                             tooltip=[
                                 alt.Tooltip("Data_str:N", title="Data"),
                                 alt.Tooltip(
-                                    "Rend. 15gg (%):Q", title="Rend. 15gg (%)", format="+.2f"
+                                    "Rend_num:Q", title="Rend. 15gg (%)", format="+.2f"
                                 ),
                                 alt.Tooltip("Esito:N", title="Fascia"),
                             ],
@@ -506,14 +521,14 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                     )
 
                     zero_line = (
-                        alt.Chart(pd.DataFrame({"y": [0]}))
-                        .mark_rule(strokeDash=[4, 4], color="#6b7280")
+                        alt.Chart(pd.DataFrame({"y": [0.0]}))
+                        .mark_rule(strokeDash=[4, 4], color="#9ca3af")
                         .encode(y="y:Q")
                     )
 
                     target_line = (
-                        alt.Chart(pd.DataFrame({"y": [10]}))
-                        .mark_rule(strokeDash=[2, 2], color="#15803d")
+                        alt.Chart(pd.DataFrame({"y": [10.0]}))
+                        .mark_rule(strokeDash=[2, 2], color="#22c55e")
                         .encode(y="y:Q")
                     )
 
