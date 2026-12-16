@@ -68,6 +68,15 @@ def classify_match_quality(avg_dist: float) -> str:
     return "Bassa"
 
 
+def classify_risk_profile(p10_risk: float) -> str:
+    """Discretizza il Rischio P10 (%) in fasce di profilo di rischio."""
+    if p10_risk >= -8.0:
+        return "Basso"
+    if p10_risk >= -18.0:
+        return "Medio"
+    return "Alto"
+
+
 def compute_features(df: pd.DataFrame) -> pd.DataFrame:
     """Calcola gli indicatori tecnici normalizzati per il confronto storico."""
     data = df.copy()
@@ -173,6 +182,7 @@ def analyze_single_df(
 
     resolved_name = company_name or NOMI_FTSE_MIB.get(ticker, ticker)
     resolved_market = market_label or detect_market(ticker)
+    p10_rounded = round(p10_risk, 2)
 
     return {
         "Ticker": ticker,
@@ -182,7 +192,8 @@ def analyze_single_df(
         "Prob. >= +10%": round(prob_10, 1),
         "Rend. Medio 15gg": round(mean_ret, 2),
         "Rend. Mediano 15gg": round(median_ret, 2),
-        "Rischio P10": round(p10_risk, 2),
+        "Rischio P10": p10_rounded,
+        "Profilo Rischio": classify_risk_profile(p10_rounded),
         "Dist. Media": round(avg_dist, 3),
         "Qualità Match": classify_match_quality(avg_dist),
         "Analoghi": analog_details,

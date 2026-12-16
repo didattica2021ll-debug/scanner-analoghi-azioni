@@ -292,9 +292,10 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
     else:
         df_res = pd.DataFrame(raw_results)
 
-        f_col1, f_col2 = st.columns([1, 1])
+        f_col1, f_col2, f_col3 = st.columns([1, 1, 1])
         mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
         qualita_disponibili = ["Alta", "Media", "Bassa"]
+        rischio_disponibili = ["Basso", "Medio", "Alto"]
 
         with f_col1:
             filtro_mercati = st.multiselect(
@@ -308,10 +309,17 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                 options=qualita_disponibili,
                 default=qualita_disponibili,
             )
+        with f_col3:
+            filtro_rischio = st.multiselect(
+                "Filtra per Profilo Rischio",
+                options=rischio_disponibili,
+                default=rischio_disponibili,
+            )
 
         df_filtered = df_res[
             (df_res["Mercato"].isin(filtro_mercati))
             & (df_res["Qualità Match"].isin(filtro_qualita))
+            & (df_res["Profilo Rischio"].isin(filtro_rischio))
             & (df_res["Prob. >= +10%"] >= min_prob)
             & (df_res["Dist. Media"] <= max_dist)
             & (df_res["Rischio P10"] >= min_p10)
@@ -331,6 +339,7 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
             "Ticker",
             "Azienda",
             "Mercato",
+            "Profilo Rischio",
             "Qualità Match",
             "Prezzo",
             "Prob. >= +10%",
