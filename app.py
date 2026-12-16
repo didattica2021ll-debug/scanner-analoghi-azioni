@@ -4,7 +4,7 @@ import requests
 import pandas as pd
 import streamlit as st
 import yfinance as yf
-from scanner import NOMI_FTSE_MIB, download_batch, analyze_single_df
+from scanner import NOMI_FTSE_MIB, detect_market, download_batch, analyze_single_df
 
 st.set_page_config(
     page_title="Scanner Azioni — Analoghi Storici",
@@ -119,11 +119,34 @@ def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
     return resolved
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def resolve_markets(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
+    """Associa a ciascun ticker il mercato/paniere di riferimento in modo discreto."""
+    sp500 = set(get_sp500_names_and_tickers().keys())
+    nasdaq100 = set(get_nasdaq100_names_and_tickers().keys())
+
+    market_map: dict[str, str] = {}
+    for t in tickers_tuple:
+        tu = t.upper().strip()
+        if tu.endswith(".MI") or tu in NOMI_FTSE_MIB:
+            market_map[t] = "FTSE MIB"
+        elif tu in nasdaq100:
+            market_map[t] = "NASDAQ 100"
+        elif tu in sp500:
+            market_map[t] = "S&P 500"
+        elif "." not in tu:
+            market_map[t] = "USA"
+        else:
+            market_map[t] = detect_market(tu)
+    return market_map
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def run_full_scan(tickers_tuple: tuple[str, ...], period: str, k: int) -> list[dict]:
     """Esegue la scansione a blocchi di 50 titoli con cache di 1 ora."""
     tickers = list(tickers_tuple)
     names_map = resolve_company_names(tickers_tuple)
+    markets_map = resolve_markets(tickers_tuple)
     batch_size = 50
     results = []
 
@@ -142,7 +165,13 @@ def run_full_scan(tickers_tuple: tuple[str, ...], period: str, k: int) -> list[d
         for t in batch:
             df = data_map.get(t)
             if df is not None:
-                res = analyze_single_df(t, df, k=k, company_name=names_map.get(t, t))
+                res = analyze_single_df(
+                    t,
+                    df,
+                    k=k,
+                    company_name=names_map.get(t, t),
+                    market_label=markets_map.get(t, detect_market(t)),
+                )
                 if res is not None:
                     results.append(res)
 
@@ -262,8 +291,28 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
         st.warning("Nessun risultato valido trovato per i ticker selezionati.")
     else:
         df_res = pd.DataFrame(raw_results)
+
+        f_col1, f_col2 = st.columns([1, 1])
+        mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
+        qualita_disponibili = ["Alta", "Media", "Bassa"]
+
+        with f_col1:
+            filtro_mercati = st.multiselect(
+                "Filtra per Mercato",
+                options=mercati_disponibili,
+                default=mercati_disponibili,
+            )
+        with f_col2:
+            filtro_qualita = st.multiselect(
+                "Filtra per Qualità Match",
+                options=qualita_disponibili,
+                default=qualita_disponibili,
+            )
+
         df_filtered = df_res[
-            (df_res["Prob. >= +10%"] >= min_prob)
+            (df_res["Mercato"].isin(filtro_mercati))
+            & (df_res["Qualità Match"].isin(filtro_qualita))
+            & (df_res["Prob. >= +10%"] >= min_prob)
             & (df_res["Dist. Media"] <= max_dist)
             & (df_res["Rischio P10"] >= min_p10)
         ].sort_values(
@@ -281,6 +330,8 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
         cols_display = [
             "Ticker",
             "Azienda",
+            "Mercato",
+            "Qualità Match",
             "Prezzo",
             "Prob. >= +10%",
             "Rend. Medio 15gg",

@@ -49,6 +49,25 @@ NOMI_FTSE_MIB = {
 }
 
 
+def detect_market(ticker: str) -> str:
+    """Determina il mercato di riferimento in modo discreto a partire dal ticker."""
+    t = ticker.upper().strip()
+    if t.endswith(".MI") or t in NOMI_FTSE_MIB:
+        return "FTSE MIB"
+    if "." not in t:
+        return "USA"
+    return "Altro / Estero"
+
+
+def classify_match_quality(avg_dist: float) -> str:
+    """Discretizza la distanza euclidea media in fasce di qualità del match."""
+    if avg_dist <= 1.8:
+        return "Alta"
+    if avg_dist <= 2.8:
+        return "Media"
+    return "Bassa"
+
+
 def compute_features(df: pd.DataFrame) -> pd.DataFrame:
     """Calcola gli indicatori tecnici normalizzati per il confronto storico."""
     data = df.copy()
@@ -109,6 +128,7 @@ def analyze_single_df(
     df: pd.DataFrame,
     k: int = 30,
     company_name: str | None = None,
+    market_label: str | None = None,
 ) -> dict | None:
     """Esegue la ricerca dei k analoghi storici su un singolo DataFrame OHLCV."""
     if df is None or df.empty or len(df) < 120:
@@ -152,16 +172,19 @@ def analyze_single_df(
     ).sort_values("Distanza")
 
     resolved_name = company_name or NOMI_FTSE_MIB.get(ticker, ticker)
+    resolved_market = market_label or detect_market(ticker)
 
     return {
         "Ticker": ticker,
         "Azienda": resolved_name,
+        "Mercato": resolved_market,
         "Prezzo": round(last_price, 2),
         "Prob. >= +10%": round(prob_10, 1),
         "Rend. Medio 15gg": round(mean_ret, 2),
         "Rend. Mediano 15gg": round(median_ret, 2),
         "Rischio P10": round(p10_risk, 2),
         "Dist. Media": round(avg_dist, 3),
+        "Qualità Match": classify_match_quality(avg_dist),
         "Analoghi": analog_details,
     }
 
