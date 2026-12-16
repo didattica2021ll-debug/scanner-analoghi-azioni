@@ -1,6 +1,7 @@
 import io
 import re
 
+import altair as alt
 import pandas as pd
 import requests
 import streamlit as st
@@ -361,23 +362,36 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                 default=rischio_disponibili,
             )
 
-        df_filtered = df_res[
-            (df_res["Mercato"].isin(filtro_mercati))
-            & (df_res["Qualità Match"].isin(filtro_qualita))
-            & (df_res["Profilo Rischio"].isin(filtro_rischio))
-            & (df_res["Prob. >= +10%"] >= min_prob)
-            & (df_res["Dist. Media"] <= max_dist)
-            & (df_res["Rischio P10"] >= min_p10)
-        ].sort_values(
-            by=["Prob. >= +10%", "Rend. Mediano 15gg"],
-            ascending=[False, False],
+        mask = (
+            df_res["Mercato"].isin(filtro_mercati)
+            & df_res["Qualità Match"].isin(filtro_qualita)
+            & df_res["Profilo Rischio"].isin(filtro_rischio)
         )
+        if "Prob. >= +10%" in df_res.columns:
+            mask &= df_res["Prob. >= +10%"] >= min_prob
+        if "Dist. Media" in df_res.columns:
+            mask &= df_res["Dist. Media"] <= max_dist
+        if "Rischio P10" in df_res.columns:
+            mask &= df_res["Rischio P10"] >= min_p10
+
+        sort_cols = [c for c in ["Prob. >= +10%", "Rend. Mediano 15gg"] if c in df_res.columns]
+        if sort_cols:
+            df_filtered = df_res[mask].sort_values(
+                by=sort_cols,
+                ascending=[False] * len(sort_cols),
+            )
+        else:
+            df_filtered = df_res[mask]
 
         col1, col2, col3 = st.columns(3)
         col1.metric("Titoli analizzati", len(df_res))
         col2.metric("Titoli dopo i filtri", len(df_filtered))
         top_ticker = df_filtered.iloc[0]["Ticker"] if not df_filtered.empty else "—"
-        top_prob = f"{df_filtered.iloc[0]['Prob. >= +10%']}%" if not df_filtered.empty else "—"
+        top_prob = (
+            f"{df_filtered.iloc[0]['Prob. >= +10%']}%"
+            if (not df_filtered.empty and "Prob. >= +10%" in df_filtered.columns)
+            else "—"
+        )
         col3.metric("Miglior opportunità", top_ticker, top_prob)
 
         cols_display = [
@@ -395,8 +409,37 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
         ]
         existing_cols_display = [c for c in cols_display if c in df_filtered.columns]
 
+        column_config = {
+            "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "Azienda": st.column_config.TextColumn("Azienda", width="medium"),
+            "Mercato": st.column_config.TextColumn("Mercato", width="small"),
+            "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
+            "Qualità Match": st.column_config.TextColumn("Match", width="small"),
+            "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
+            "Prob. >= +10%": st.column_config.ProgressColumn(
+                "Prob. >= +10%",
+                help="Frequenza storica di rendimenti >= +10% dopo 15 sedute",
+                min_value=0,
+                max_value=100,
+                format="%.1f%%",
+            ),
+            "Rend. Medio 15gg": st.column_config.NumberColumn(
+                "Rend. Medio 15gg", format="%+.2f%%"
+            ),
+            "Rend. Mediano 15gg": st.column_config.NumberColumn(
+                "Rend. Mediano 15gg", format="%+.2f%%"
+            ),
+            "Rischio P10": st.column_config.NumberColumn(
+                "Rischio P10", format="%+.2f%%"
+            ),
+            "Dist. Media": st.column_config.NumberColumn(
+                "Dist. Media", format="%.2f"
+            ),
+        }
+
         st.dataframe(
             df_filtered[existing_cols_display],
+            column_config=column_config,
             use_container_width=True,
             hide_index=True,
         )
@@ -408,15 +451,103 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
                 options=df_filtered["Ticker"].tolist(),
             )
             detail_row = df_filtered[df_filtered["Ticker"] == selected_ticker].iloc[0]
-            analog_df = detail_row["Analoghi"]
+            analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
 
             c1, c2 = st.columns([2, 1])
+
             with c1:
-                st.bar_chart(
-                    analog_df.set_index("Data")["Rend. 15gg (%)"],
-                    use_container_width=True,
-                )
+                if (
+                    isinstance(analog_df, pd.DataFrame)
+                    and not analog_df.empty
+                    and {"Data", "Rend. 15gg (%)"}.issubset(analog_df.columns)
+                ):
+                    plot_df = analog_df.copy()
+                    plot_df["Data_str"] = plot_df["Data"].astype(str)
+                    plot_df["Esito"] = plot_df["Rend. 15gg (%)"].apply(
+                        lambda x: "Target (>= +10%)"
+                        if x >= 10
+                        else ("Positivo (0%..+10%)" if x >= 0 else "Negativo (< 0%)")
+                    )
+
+                    bars = (
+                        alt.Chart(plot_df)
+                        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                        .encode(
+                            x=alt.X(
+                                "Data_str:N",
+                                sort=None,
+                                title="Data episodio storico",
+                                axis=alt.Axis(labelAngle=-35),
+                            ),
+                            y=alt.Y(
+                                "Rend. 15gg (%):Q",
+                                title="Rendimento a 15 sedute (%)",
+                            ),
+                            color=alt.Color(
+                                "Esito:N",
+                                title="Fascia rendimento",
+                                scale=alt.Scale(
+                                    domain=[
+                                        "Target (>= +10%)",
+                                        "Positivo (0%..+10%)",
+                                        "Negativo (< 0%)",
+                                    ],
+                                    range=["#16a34a", "#3b82f6", "#dc2626"],
+                                ),
+                            ),
+                            tooltip=[
+                                alt.Tooltip("Data_str:N", title="Data"),
+                                alt.Tooltip(
+                                    "Rend. 15gg (%):Q", title="Rend. 15gg (%)", format="+.2f"
+                                ),
+                                alt.Tooltip("Esito:N", title="Fascia"),
+                            ],
+                        )
+                    )
+
+                    zero_line = (
+                        alt.Chart(pd.DataFrame({"y": [0]}))
+                        .mark_rule(strokeDash=[4, 4], color="#6b7280")
+                        .encode(y="y:Q")
+                    )
+
+                    target_line = (
+                        alt.Chart(pd.DataFrame({"y": [10]}))
+                        .mark_rule(strokeDash=[2, 2], color="#15803d")
+                        .encode(y="y:Q")
+                    )
+
+                    chart = (bars + zero_line + target_line).properties(
+                        height=340,
+                        title=f"{selected_ticker} — Rendimenti a 15 sedute nei {len(plot_df)} analoghi",
+                    )
+                    st.altair_chart(chart, use_container_width=True)
+                else:
+                    st.info("Nessun dettaglio analoghi disponibile per questo titolo.")
+
             with c2:
-                st.dataframe(analog_df, use_container_width=True, hide_index=True)
+                if isinstance(analog_df, pd.DataFrame) and not analog_df.empty:
+                    table_analog = (
+                        analog_df.sort_values("Rend. 15gg (%)", ascending=False)
+                        if "Rend. 15gg (%)" in analog_df.columns
+                        else analog_df
+                    )
+                    analog_col_cfg = {}
+                    if "Rend. 15gg (%)" in table_analog.columns:
+                        analog_col_cfg["Rend. 15gg (%)"] = st.column_config.NumberColumn(
+                            "Rend. 15gg (%)", format="%+.2f%%"
+                        )
+                    st.dataframe(
+                        table_analog,
+                        column_config=analog_col_cfg,
+                        use_container_width=True,
+                        hide_index=True,
+                        height=340,
+                    )
+        else:
+            st.info(
+                "Nessun titolo soddisfa i filtri attivi. Prova ad allargare "
+                "i cursori nella barra a sinistra (Prob. minima, Dist. Media massima o Rischio P10)."
+            )
 else:
     st.info("Seleziona uno o più mercati nella barra a sinistra e clicca su **Avvia analisi**.")
