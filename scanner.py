@@ -160,7 +160,7 @@ def analyze_single_df(ticker: str, df: pd.DataFrame, k: int = 30) -> dict | None
 
 
 def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataFrame]:
-    """Scarica i dati OHLCV per un blocco di ticker in una sola chiamata."""
+    """Scarica i dati OHLCV per un blocco di ticker gestendo i vari formati MultiIndex di yfinance."""
     if not tickers:
         return {}
 
@@ -170,29 +170,45 @@ def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataF
         interval="1d",
         group_by="ticker",
         auto_adjust=True,
-        threads=True,
+        threads=False,
         progress=False,
     )
 
-    result = {}
+    result: dict[str, pd.DataFrame] = {}
     if raw is None or raw.empty:
         return result
 
-    if len(tickers) == 1:
-        t = tickers[0]
-        if isinstance(raw.columns, pd.MultiIndex):
-            sub = raw[t].dropna(how="all")
-        else:
-            sub = raw.dropna(how="all")
-        if not sub.empty:
-            result[t] = sub
+    if not isinstance(raw.columns, pd.MultiIndex):
+        sub = raw.dropna(how="all")
+        if not sub.empty and "Close" in sub.columns:
+            sub = sub.copy()
+            for col in ["Close", "High", "Low", "Volume"]:
+                if col in sub.columns:
+                    sub[col] = pd.to_numeric(sub[col], errors="coerce")
+            sub = sub.dropna(subset=["Close", "High", "Low", "Volume"])
+            if len(sub) >= 120:
+                result[tickers[0]] = sub
         return result
+
+    lvl0 = set(raw.columns.get_level_values(0))
+    lvl1 = set(raw.columns.get_level_values(1))
 
     for t in tickers:
         try:
-            if t in raw.columns.get_level_values(0):
+            if t in lvl0:
                 sub = raw[t].dropna(how="all")
-                if not sub.empty and "Close" in sub.columns:
+            elif t in lvl1:
+                sub = raw.xs(t, level=1, axis=1).dropna(how="all")
+            else:
+                continue
+
+            if not sub.empty and "Close" in sub.columns:
+                sub = sub.copy()
+                for col in ["Close", "High", "Low", "Volume"]:
+                    if col in sub.columns:
+                        sub[col] = pd.to_numeric(sub[col], errors="coerce")
+                sub = sub.dropna(subset=["Close", "High", "Low", "Volume"])
+                if len(sub) >= 120:
                     result[t] = sub
         except Exception:
             continue

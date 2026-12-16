@@ -1,3 +1,4 @@
+import io
 import re
 import requests
 import pandas as pd
@@ -22,13 +23,18 @@ def get_sp500_tickers() -> list[str]:
     """Recupera l'elenco aggiornato dei componenti S&P 500 da Wikipedia."""
     try:
         url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-        headers = {"User-Agent": "Mozilla/5.0"}
-        resp = requests.get(url, headers=headers, timeout=10)
-        tables = pd.read_html(resp.text)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        tables = pd.read_html(io.StringIO(resp.text))
         df = tables[0]
-        tickers = [str(s).replace(".", "-").strip() for s in df["Symbol"].tolist()]
-        return sorted(list(set(tickers)))
-    except Exception:
+        tickers = [str(s).replace(".", "-").strip().upper() for s in df["Symbol"].tolist()]
+        cleaned = sorted(list(set(t for t in tickers if t and t != "NAN")))
+        return cleaned if len(cleaned) > 50 else WATCHLIST_USA_BASE
+    except Exception as e:
+        st.sidebar.warning(f"S&P 500 da Wikipedia non disponibile ({e}); uso lista USA base.")
         return WATCHLIST_USA_BASE
 
 
@@ -37,19 +43,23 @@ def get_nasdaq100_tickers() -> list[str]:
     """Recupera l'elenco aggiornato dei componenti NASDAQ 100 da Wikipedia."""
     try:
         url = "https://en.wikipedia.org/wiki/Nasdaq-100"
-        headers = {"User-Agent": "Mozilla/5.0"}
-        resp = requests.get(url, headers=headers, timeout=10)
-        tables = pd.read_html(resp.text)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        tables = pd.read_html(io.StringIO(resp.text))
         for tbl in tables:
-            cols = [str(c) for c in tbl.columns]
-            if "Ticker" in cols:
-                tickers = [str(s).replace(".", "-").strip() for s in tbl["Ticker"].tolist()]
-                return sorted(list(set(tickers)))
-            if "Symbol" in cols:
-                tickers = [str(s).replace(".", "-").strip() for s in tbl["Symbol"].tolist()]
-                return sorted(list(set(tickers)))
+            cols = [str(c).strip() for c in tbl.columns]
+            col_target = "Ticker" if "Ticker" in cols else ("Symbol" if "Symbol" in cols else None)
+            if col_target:
+                tickers = [str(s).replace(".", "-").strip().upper() for s in tbl[col_target].tolist()]
+                cleaned = sorted(list(set(t for t in tickers if t and t != "NAN")))
+                if len(cleaned) >= 20:
+                    return cleaned
         return WATCHLIST_USA_BASE
-    except Exception:
+    except Exception as e:
+        st.sidebar.warning(f"NASDAQ 100 da Wikipedia non disponibile ({e}); uso lista USA base.")
         return WATCHLIST_USA_BASE
 
 
