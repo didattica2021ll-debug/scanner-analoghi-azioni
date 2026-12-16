@@ -1,10 +1,18 @@
 import io
 import re
-import requests
+
 import pandas as pd
+import requests
 import streamlit as st
 import yfinance as yf
-from scanner import NOMI_FTSE_MIB, detect_market, download_batch, analyze_single_df
+from scanner import (
+    NOMI_FTSE_MIB,
+    analyze_single_df,
+    classify_match_quality,
+    classify_risk_profile,
+    detect_market,
+    download_batch,
+)
 
 st.set_page_config(
     page_title="Scanner Azioni — Analoghi Storici",
@@ -190,6 +198,43 @@ def parse_tickers(raw_text: str) -> list[str]:
     return clean
 
 
+def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
+    """Garantisce la presenza e la coerenza delle colonne attese in df_res."""
+    out = df.copy()
+
+    if "Mercato" not in out.columns:
+        out["Mercato"] = out["Ticker"].apply(detect_market) if "Ticker" in out.columns else "Altro / Estero"
+    out["Mercato"] = out["Mercato"].fillna("Altro / Estero")
+
+    if "Profilo Rischio" not in out.columns:
+        if "Rischio P10" in out.columns:
+            out["Profilo Rischio"] = out["Rischio P10"].apply(classify_risk_profile)
+        else:
+            out["Profilo Rischio"] = "Medio"
+    else:
+        if "Rischio P10" in out.columns:
+            missing_risk = out["Profilo Rischio"].isna() & out["Rischio P10"].notna()
+            out.loc[missing_risk, "Profilo Rischio"] = out.loc[missing_risk, "Rischio P10"].apply(
+                classify_risk_profile
+            )
+        out["Profilo Rischio"] = out["Profilo Rischio"].fillna("Medio")
+
+    if "Qualità Match" not in out.columns:
+        if "Dist. Media" in out.columns:
+            out["Qualità Match"] = out["Dist. Media"].apply(classify_match_quality)
+        else:
+            out["Qualità Match"] = "Media"
+    else:
+        if "Dist. Media" in out.columns:
+            missing_qual = out["Qualità Match"].isna() & out["Dist. Media"].notna()
+            out.loc[missing_qual, "Qualità Match"] = out.loc[missing_qual, "Dist. Media"].apply(
+                classify_match_quality
+            )
+        out["Qualità Match"] = out["Qualità Match"].fillna("Media")
+
+    return out
+
+
 # --- SIDEBAR ---
 st.sidebar.header("Parametri")
 
@@ -290,7 +335,7 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
     if not raw_results:
         st.warning("Nessun risultato valido trovato per i ticker selezionati.")
     else:
-        df_res = pd.DataFrame(raw_results)
+        df_res = ensure_result_schema(pd.DataFrame(raw_results))
 
         f_col1, f_col2, f_col3 = st.columns([1, 1, 1])
         mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
@@ -348,9 +393,10 @@ if "active_tickers" in st.session_state and st.session_state["active_tickers"]:
             "Rischio P10",
             "Dist. Media",
         ]
+        existing_cols_display = [c for c in cols_display if c in df_filtered.columns]
 
         st.dataframe(
-            df_filtered[cols_display],
+            df_filtered[existing_cols_display],
             use_container_width=True,
             hide_index=True,
         )

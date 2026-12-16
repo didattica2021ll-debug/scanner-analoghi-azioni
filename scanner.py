@@ -1,9 +1,8 @@
 import numpy as np
 import pandas as pd
 import yfinance as yf
-from sklearn.preprocessing import StandardScaler
 from sklearn.neighbors import NearestNeighbors
-
+from sklearn.preprocessing import StandardScaler
 
 NOMI_FTSE_MIB = {
     "A2A.MI": "A2A S.p.A.",
