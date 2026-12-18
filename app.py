@@ -456,7 +456,7 @@ def render_asset_tab(
         run_btn = st.button(
             "Avvia analisi",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             key=f"{section_key}_run_btn",
         )
 
@@ -651,7 +651,7 @@ def render_asset_tab(
         st.dataframe(
             df_filtered[cols_display],
             column_config=column_config,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -686,7 +686,6 @@ def render_asset_tab(
             price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
             if not price_df.empty:
                 price_df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
-                price_df["Data_str"] = price_df["Data"].dt.strftime("%Y-%m-%d")
 
                 start_p = float(price_df["Close"].iloc[0])
                 end_p = float(price_df["Close"].iloc[-1])
@@ -701,95 +700,71 @@ def render_asset_tab(
                 pm4.metric(f"Massimo {selected_range}", f"{max_p:.2f}")
 
                 line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
+                st.caption(f"{selected_ticker} — Andamento prezzo ({selected_range})")
 
-                y_domain_min = min_p
-                y_domain_max = max_p
-                layers = []
-
-                if show_boll:
+                if not show_boll:
+                    line_series = pd.DataFrame(
+                        {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
+                        index=price_df["Data"],
+                    )
+                    st.line_chart(line_series, height=280, color=[line_color], width="stretch")
+                else:
                     mid = price_df["Close"].rolling(20).mean()
                     std = price_df["Close"].rolling(20).std()
-                    price_df["BB_mid"] = mid
-                    price_df["BB_upper"] = mid + 2.0 * std
-                    price_df["BB_lower"] = mid - 2.0 * std
+                    boll_df = price_df.assign(
+                        BB_mid=mid,
+                        BB_upper=mid + 2.0 * std,
+                        BB_lower=mid - 2.0 * std,
+                    ).dropna(subset=["BB_mid", "BB_upper", "BB_lower"]).copy()
 
-                    boll_df = price_df.dropna(subset=["BB_mid", "BB_upper", "BB_lower"]).copy()
                     if not boll_df.empty:
-                        y_domain_min = min(y_domain_min, float(boll_df["BB_lower"].min()))
-                        y_domain_max = max(y_domain_max, float(boll_df["BB_upper"].max()))
+                        boll_df["Data_str"] = boll_df["Data"].dt.strftime("%Y-%m-%d")
+                        y_min = min(float(boll_df["Close"].min()), float(boll_df["BB_lower"].min()))
+                        y_max = max(float(boll_df["Close"].max()), float(boll_df["BB_upper"].max()))
+                        y_scale = alt.Scale(domain=[y_min, y_max], nice=True)
 
-                        band_ribbon = (
+                        band_area = (
                             alt.Chart(boll_df)
-                            .mark_area(
-                                color="#38bdf8",
-                                opacity=0.22,
-                                interpolate="linear",
-                            )
+                            .mark_area(color="#38bdf8", opacity=0.22)
                             .encode(
                                 x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
-                                y=alt.Y(
-                                    "BB_lower:Q",
-                                    title="Prezzo di chiusura (rettificato)",
-                                    scale=alt.Scale(domain=[y_domain_min, y_domain_max], nice=True),
-                                ),
+                                y=alt.Y("BB_lower:Q", title="Prezzo", scale=y_scale),
                                 y2="BB_upper:Q",
-                                tooltip=[
-                                    alt.Tooltip("Data_str:N", title="Data"),
-                                    alt.Tooltip("BB_upper:Q", title="Banda sup. (+2σ)", format="%.2f"),
-                                    alt.Tooltip("BB_lower:Q", title="Banda inf. (-2σ)", format="%.2f"),
-                                ],
                             )
                         )
-
                         sma_dashed = (
                             alt.Chart(boll_df)
-                            .mark_line(
-                                color="#f8fafc",
-                                strokeWidth=2.0,
-                                strokeDash=[6, 4],
-                                opacity=0.95,
-                            )
+                            .mark_line(color="#f8fafc", strokeWidth=2.0, strokeDash=[6, 4])
                             .encode(
                                 x=alt.X("Data:T"),
-                                y=alt.Y(
-                                    "BB_mid:Q",
-                                    scale=alt.Scale(domain=[y_domain_min, y_domain_max], nice=True),
-                                ),
+                                y=alt.Y("BB_mid:Q", scale=y_scale),
+                            )
+                        )
+                        close_line = (
+                            alt.Chart(boll_df)
+                            .mark_line(color=line_color, strokeWidth=2.5)
+                            .encode(
+                                x=alt.X("Data:T"),
+                                y=alt.Y("Close:Q", scale=y_scale),
                                 tooltip=[
                                     alt.Tooltip("Data_str:N", title="Data"),
+                                    alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
                                     alt.Tooltip("BB_mid:Q", title="SMA 20", format="%.2f"),
+                                    alt.Tooltip("BB_upper:Q", title="Banda sup.", format="%.2f"),
+                                    alt.Tooltip("BB_lower:Q", title="Banda inf.", format="%.2f"),
                                 ],
                             )
                         )
-                        layers.extend([band_ribbon, sma_dashed])
-
-                price_line = (
-                    alt.Chart(price_df)
-                    .mark_line(color=line_color, strokeWidth=2.5)
-                    .encode(
-                        x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
-                        y=alt.Y(
-                            "Close:Q",
-                            title="Prezzo di chiusura (rettificato)",
-                            scale=alt.Scale(domain=[y_domain_min, y_domain_max], nice=True),
-                        ),
-                        tooltip=[
-                            alt.Tooltip("Data_str:N", title="Data"),
-                            alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
-                        ],
-                    )
-                )
-                layers.append(price_line)
-
-                price_chart = (
-                    alt.layer(*layers)
-                    .resolve_scale(y="shared")
-                    .properties(
-                        height=280,
-                        title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
-                    )
-                )
-                st.altair_chart(price_chart, use_container_width=True)
+                        st.altair_chart(
+                            (band_area + sma_dashed + close_line).properties(height=280),
+                            width="stretch",
+                        )
+                    else:
+                        line_series = pd.DataFrame(
+                            {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
+                            index=price_df["Data"],
+                        )
+                        st.line_chart(line_series, height=280, color=[line_color], width="stretch")
             else:
                 st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
@@ -873,7 +848,7 @@ def render_asset_tab(
                         height=340,
                         title=f"{selected_ticker} — Rendimenti a {h_active} sedute nei {len(plot_df)} analoghi",
                     )
-                    st.altair_chart(chart, use_container_width=True)
+                    st.altair_chart(chart, width="stretch")
                 else:
                     st.info("Nessun dettaglio analoghi disponibile per questo strumento.")
 
@@ -892,7 +867,7 @@ def render_asset_tab(
                     st.dataframe(
                         table_analog,
                         column_config=analog_col_cfg,
-                        use_container_width=True,
+                        width="stretch",
                         hide_index=True,
                         height=340,
                     )
