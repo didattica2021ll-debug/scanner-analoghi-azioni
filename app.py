@@ -1430,9 +1430,28 @@ def render_sell_portfolio_tab():
             return "Attenzione"
         return "Mantieni / Monitora"
 
+    alert_order = {
+        "Valuta uscita / Stop": 0,
+        "Attenzione": 1,
+        "Mantieni / Monitora": 2,
+    }
+
     df_sell["Alert Uscita"] = [_exit_label(r) for _, r in df_sell.iterrows()]
     df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
-    df_sell = df_sell.sort_values(by=[med_col, p10_col], ascending=[True, True])
+    df_sell["_alert_rank"] = df_sell["Alert Uscita"].map(alert_order).fillna(9)
+    df_sell = df_sell.sort_values(
+        by=["_alert_rank", p10_col, med_col],
+        ascending=[True, True, True],
+    ).drop(columns=["_alert_rank"])
+
+    st.caption(
+        "**Legenda** — "
+        "**Alert Uscita**: *Valuta uscita / Stop* (P10 < -18% o Mediano < -3%) · "
+        "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto) | "
+        "**Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · *Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio) | "
+        "**Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
+        "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)."
+    )
 
     cols_sell = [
         "Ticker",
