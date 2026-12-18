@@ -887,7 +887,26 @@ def render_asset_tab(
         "Personalizzata / Carica File",
     ]
 
-    with st.container(border=True):
+    state_key = f"{section_key}_scan_state"
+    has_scan = state_key in st.session_state and bool(st.session_state[state_key].get("tickers"))
+
+    cur_markets = st.session_state.get(f"{section_key}_markets", [])
+    cur_horizon = st.session_state.get(f"{section_key}_horizon", default_horizon)
+    cur_target = st.session_state.get(f"{section_key}_target_ret", default_target_ret)
+    cur_period = st.session_state.get(f"{section_key}_period", default_period)
+    cur_k = st.session_state.get(f"{section_key}_k", 30)
+
+    markets_summary = (
+        ", ".join(m.split(" (")[0] for m in cur_markets)
+        if allow_market_baskets and cur_markets
+        else default_category
+    )
+    expander_title = (
+        f"Parametri e paniere — {markets_summary} | {cur_horizon}gg | "
+        f"+{float(cur_target):.0f}% | {cur_period} | k={cur_k}"
+    )
+
+    with st.expander(expander_title, expanded=not has_scan):
         p_col1, p_col2, p_col3, p_col4, p_col5 = st.columns([2.2, 1.4, 1.3, 1.0, 1.1])
 
         with p_col1:
@@ -1008,7 +1027,6 @@ def render_asset_tab(
             key=f"{section_key}_run_btn",
         )
 
-    state_key = f"{section_key}_scan_state"
     if run_btn:
         parsed = tuple(parse_tickers(tickers_text))
         st.session_state[state_key] = {
