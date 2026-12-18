@@ -1150,9 +1150,13 @@ def render_asset_tab(
             & (df_res["Rischio P10"] >= min_p10)
         )
 
-        df_filtered = df_res[mask].sort_values(
-            by=[prob_col, med_col],
-            ascending=[False, False],
+        df_filtered = (
+            df_res[mask]
+            .sort_values(
+                by=[prob_col, med_col],
+                ascending=[False, False],
+            )
+            .reset_index(drop=True)
         )
 
         col1, col2, col3 = st.columns(3)
@@ -1198,21 +1202,26 @@ def render_asset_tab(
             "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
         }
 
-        st.dataframe(
+        event = st.dataframe(
             df_filtered[cols_display],
             column_config=column_config,
             width="stretch",
             hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key=f"{section_key}_table_sel",
         )
 
         if not df_filtered.empty:
             st.markdown("### Dettaglio Titolo e Analoghi Storici")
-            selected_ticker = st.selectbox(
-                "Scegli uno strumento per ispezionare prezzo e episodi storici:",
-                options=df_filtered["Ticker"].tolist(),
-                key=f"{section_key}_detail_sel",
+            sel_rows = event.selection.rows if event and event.selection else []
+            selected_idx = sel_rows[0] if sel_rows else 0
+            detail_row = df_filtered.iloc[selected_idx]
+            selected_ticker = str(detail_row["Ticker"])
+            st.caption(
+                f"Titolo selezionato: **{selected_ticker}** — {detail_row.get('Azienda', '')} "
+                "(clicca una riga nella tabella sopra per cambiare)"
             )
-            detail_row = df_filtered[df_filtered["Ticker"] == selected_ticker].iloc[0]
 
             render_price_and_analogs_detail(
                 section_key=section_key,
@@ -1439,10 +1448,14 @@ def render_sell_portfolio_tab():
     df_sell["Alert Uscita"] = [_exit_label(r) for _, r in df_sell.iterrows()]
     df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
     df_sell["_alert_rank"] = df_sell["Alert Uscita"].map(alert_order).fillna(9)
-    df_sell = df_sell.sort_values(
-        by=["_alert_rank", p10_col, med_col],
-        ascending=[True, True, True],
-    ).drop(columns=["_alert_rank"])
+    df_sell = (
+        df_sell.sort_values(
+            by=["_alert_rank", p10_col, med_col],
+            ascending=[True, True, True],
+        )
+        .drop(columns=["_alert_rank"])
+        .reset_index(drop=True)
+    )
 
     with st.expander("Legenda", expanded=False):
         st.markdown(
@@ -1466,7 +1479,7 @@ def render_sell_portfolio_tab():
         "Sintesi",
     ]
 
-    st.dataframe(
+    sell_event = st.dataframe(
         df_sell[cols_sell],
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
@@ -1479,15 +1492,21 @@ def render_sell_portfolio_tab():
         },
         width="stretch",
         hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="sell_table_sel",
     )
 
     st.markdown("### Dettaglio Posizione in Portafoglio")
-    selected_sell_ticker = st.selectbox(
-        "Seleziona una posizione da ispezionare:",
-        options=df_sell["Ticker"].tolist(),
-        key="sell_detail_sel",
+    sel_sell_rows = sell_event.selection.rows if sell_event and sell_event.selection else []
+    selected_sell_idx = sel_sell_rows[0] if sel_sell_rows else 0
+    row_sel = df_sell.iloc[selected_sell_idx]
+    selected_sell_ticker = str(row_sel["Ticker"])
+    st.caption(
+        f"Posizione selezionata: **{selected_sell_ticker}** — {row_sel.get('Azienda', '')} "
+        "(clicca una riga nella tabella sopra per cambiare)"
     )
-    row_sel = df_sell[df_sell["Ticker"] == selected_sell_ticker].iloc[0]
+
     render_price_and_analogs_detail(
         section_key="sell_detail",
         selected_ticker=selected_sell_ticker,
