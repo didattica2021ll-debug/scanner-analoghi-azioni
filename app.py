@@ -384,11 +384,18 @@ def render_asset_tab(
         else:
             base_list = list(default_tickers)
 
+        tickers_key = f"{section_key}_tickers_text"
+        sig_key = f"{section_key}_base_sig"
+        base_sig = tuple(base_list)
+
+        if st.session_state.get(sig_key) != base_sig:
+            st.session_state[sig_key] = base_sig
+            st.session_state[tickers_key] = ", ".join(base_list)
+
         tickers_text = st.text_area(
             f"Ticker ({len(base_list)} disponibili)",
-            value=", ".join(base_list),
             height=72,
-            key=f"{section_key}_tickers_text",
+            key=tickers_key,
         )
 
         run_btn = st.button(
@@ -433,14 +440,34 @@ def render_asset_tab(
         med_col = f"Rend. Mediano {h_active}gg"
         p10_col = f"Rischio P10 {h_active}gg"
 
-        df_res[prob_col] = df_res["Prob. Target"] if "Prob. Target" in df_res.columns else df_res.get("Prob. >= +10%", 0.0)
-        df_res[mean_col] = df_res["Rend. Medio"] if "Rend. Medio" in df_res.columns else df_res.get("Rend. Medio 15gg", 0.0)
-        df_res[med_col] = df_res["Rend. Mediano"] if "Rend. Mediano" in df_res.columns else df_res.get("Rend. Mediano 15gg", 0.0)
+        df_res[prob_col] = (
+            df_res["Prob. Target"]
+            if "Prob. Target" in df_res.columns
+            else df_res.get("Prob. >= +10%", 0.0)
+        )
+        df_res[mean_col] = (
+            df_res["Rend. Medio"]
+            if "Rend. Medio" in df_res.columns
+            else df_res.get("Rend. Medio 15gg", 0.0)
+        )
+        df_res[med_col] = (
+            df_res["Rend. Mediano"]
+            if "Rend. Mediano" in df_res.columns
+            else df_res.get("Rend. Mediano 15gg", 0.0)
+        )
         df_res[p10_col] = df_res["Rischio P10"]
+
+        mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
+        merc_flt_key = f"{section_key}_flt_merc"
+        merc_sig_key = f"{section_key}_flt_merc_sig"
+        merc_sig = tuple(mercati_disponibili)
+
+        if st.session_state.get(merc_sig_key) != merc_sig:
+            st.session_state[merc_sig_key] = merc_sig
+            st.session_state[merc_flt_key] = mercati_disponibili
 
         with st.expander("Filtri risultati", expanded=True):
             f_top1, f_top2, f_top3, f_top4 = st.columns([1, 1, 1, 1])
-            mercati_disponibili = sorted(df_res["Mercato"].unique().tolist())
             qualita_disponibili = ["Alta", "Media", "Bassa"]
             rischio_disponibili = ["Basso", "Medio", "Alto"]
             sintesi_disponibili = ["Favorevole", "Da valutare", "Cautela"]
@@ -449,8 +476,7 @@ def render_asset_tab(
                 filtro_mercati = st.multiselect(
                     "Mercato",
                     options=mercati_disponibili,
-                    default=mercati_disponibili,
-                    key=f"{section_key}_flt_merc",
+                    key=merc_flt_key,
                 )
             with f_top2:
                 filtro_sintesi = st.multiselect(
