@@ -47,10 +47,50 @@ NOMI_FTSE_MIB = {
     "UNI.MI": "Unipol Assicurazioni S.p.A.",
 }
 
+ETF_PRINCIPALI = {
+    "SWDA.MI": "iShares Core MSCI World UCITS ETF",
+    "VWCE.MI": "Vanguard FTSE All-World UCITS ETF",
+    "CSSPX.MI": "iShares Core S&P 500 UCITS ETF",
+    "EIMI.MI": "iShares Core MSCI EM IMI UCITS ETF",
+    "EQQQ.MI": "Invesco EQQQ Nasdaq-100 UCITS ETF",
+    "SGLD.MI": "Invesco Physical Gold ETC",
+    "SPY": "SPDR S&P 500 ETF Trust",
+    "QQQ": "Invesco QQQ Trust",
+}
+
+FONDI_PREDEFINITI = {
+    "FXAIX": "Fidelity 500 Index Fund",
+    "VFIAX": "Vanguard 500 Index Fund Admiral",
+    "VTSAX": "Vanguard Total Stock Market Index Fund",
+}
+
+TITOLI_STATO_ETF = {
+    "XEON.MI": "Xtrackers II EUR Overnight Rate Swap UCITS ETF",
+    "C3M.MI": "Amundi Euro Government Bond 0-6M UCITS ETF",
+    "BTP13.MI": "Amundi Italy BTP Government Bond 1-3Y UCITS ETF",
+    "EM710.MI": "iShares Euro Government Bond 7-10yr UCITS ETF",
+    "TLT": "iShares 20+ Year Treasury Bond ETF",
+    "IEF": "iShares 7-10 Year Treasury Bond ETF",
+    "SHY": "iShares 1-3 Year Treasury Bond ETF",
+}
+
+TUTTI_NOMI_NOTI = {
+    **NOMI_FTSE_MIB,
+    **ETF_PRINCIPALI,
+    **FONDI_PREDEFINITI,
+    **TITOLI_STATO_ETF,
+}
+
 
 def detect_market(ticker: str) -> str:
     """Determina il mercato di riferimento in modo discreto a partire dal ticker."""
     t = ticker.upper().strip()
+    if t in ETF_PRINCIPALI:
+        return "ETF"
+    if t in FONDI_PREDEFINITI:
+        return "Fondi"
+    if t in TITOLI_STATO_ETF:
+        return "Titoli di Stato (ETF)"
     if t.endswith(".MI") or t in NOMI_FTSE_MIB:
         return "FTSE MIB"
     if "." not in t:
@@ -76,8 +116,17 @@ def classify_risk_profile(p10_risk: float) -> str:
     return "Alto"
 
 
-def compute_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Calcola gli indicatori tecnici normalizzati per il confronto storico."""
+def classify_summary(prob_target: float, p10_risk: float, match_quality: str) -> str:
+    """Restituisce un'etichetta riassuntiva statistica basata su regole esplicite."""
+    if match_quality == "Alta" and prob_target >= 30.0 and p10_risk >= -15.0:
+        return "Favorevole"
+    if match_quality == "Bassa" or prob_target < 15.0 or p10_risk < -20.0:
+        return "Cautela"
+    return "Da valutare"
+
+
+def compute_features(df: pd.DataFrame, horizon_days: int = 15) -> pd.DataFrame:
+    """Calcola gli indicatori tecnici normalizzati e il rendimento futuro sull'orizzonte scelto."""
     data = df.copy()
     close = data["Close"]
     high = data["High"]
@@ -114,7 +163,8 @@ def compute_features(df: pd.DataFrame) -> pd.DataFrame:
     vol_sma20 = volume.rolling(20).mean()
     data["rel_vol"] = volume / vol_sma20.replace(0, np.nan)
 
-    data["fwd_ret_15"] = close.shift(-15) / close - 1.0
+    h = max(int(horizon_days), 1)
+    data["fwd_ret"] = close.shift(-h) / close - 1.0
 
     return data
 
@@ -135,20 +185,24 @@ def analyze_single_df(
     ticker: str,
     df: pd.DataFrame,
     k: int = 30,
+    horizon_days: int = 15,
+    target_ret_pct: float = 10.0,
     company_name: str | None = None,
     market_label: str | None = None,
 ) -> dict | None:
     """Esegue la ricerca dei k analoghi storici su un singolo DataFrame OHLCV."""
-    if df is None or df.empty or len(df) < 120:
+    h = max(int(horizon_days), 1)
+    min_bars = max(120, h + 60)
+    if df is None or df.empty or len(df) < min_bars:
         return None
 
-    feat_df = compute_features(df)
+    feat_df = compute_features(df, horizon_days=h)
 
     latest_row = feat_df.iloc[[-1]]
     if latest_row[FEATURE_COLS].isna().any(axis=1).iloc[0]:
         return None
 
-    hist_df = feat_df.iloc[:-15].dropna(subset=FEATURE_COLS + ["fwd_ret_15"])
+    hist_df = feat_df.iloc[:-h].dropna(subset=FEATURE_COLS + ["fwd_ret"])
     if len(hist_df) < max(k + 5, 60):
         return None
 
@@ -162,40 +216,144 @@ def analyze_single_df(
     distances, indices = nn.kneighbors(X_curr)
 
     neighbors = hist_df.iloc[indices[0]]
-    fwd_returns = neighbors["fwd_ret_15"].values
+    fwd_returns = neighbors["fwd_ret"].values
 
-    prob_10 = float(np.mean(fwd_returns >= 0.10) * 100.0)
+    threshold = float(target_ret_pct) / 100.0
+    prob_target = float(np.mean(fwd_returns >= threshold) * 100.0)
     mean_ret = float(np.mean(fwd_returns) * 100.0)
     median_ret = float(np.median(fwd_returns) * 100.0)
     p10_risk = float(np.percentile(fwd_returns, 10) * 100.0)
     avg_dist = float(np.mean(distances[0]))
     last_price = float(df["Close"].iloc[-1])
 
+    ret_col_label = f"Rend. {h}gg (%)"
     analog_details = pd.DataFrame(
         {
             "Data": neighbors.index.strftime("%Y-%m-%d"),
             "Distanza": np.round(distances[0], 3),
-            "Rend. 15gg (%)": np.round(fwd_returns * 100.0, 2),
+            ret_col_label: np.round(fwd_returns * 100.0, 2),
         }
     ).sort_values("Distanza")
 
-    resolved_name = company_name or NOMI_FTSE_MIB.get(ticker, ticker)
+    resolved_name = company_name or TUTTI_NOMI_NOTI.get(ticker, ticker)
     resolved_market = market_label or detect_market(ticker)
     p10_rounded = round(p10_risk, 2)
+    prob_rounded = round(prob_target, 1)
+    match_q = classify_match_quality(avg_dist)
 
     return {
         "Ticker": ticker,
         "Azienda": resolved_name,
         "Mercato": resolved_market,
         "Prezzo": round(last_price, 2),
-        "Prob. >= +10%": round(prob_10, 1),
-        "Rend. Medio 15gg": round(mean_ret, 2),
-        "Rend. Mediano 15gg": round(median_ret, 2),
+        "Prob. Target": prob_rounded,
+        "Rend. Medio": round(mean_ret, 2),
+        "Rend. Mediano": round(median_ret, 2),
         "Rischio P10": p10_rounded,
         "Profilo Rischio": classify_risk_profile(p10_rounded),
         "Dist. Media": round(avg_dist, 3),
-        "Qualità Match": classify_match_quality(avg_dist),
+        "Qualità Match": match_q,
+        "Sintesi": classify_summary(prob_rounded, p10_rounded, match_q),
         "Analoghi": analog_details,
+        "ret_col_label": ret_col_label,
+    }
+
+
+def backtest_analog_strategy(
+    df: pd.DataFrame,
+    k: int = 30,
+    horizon_days: int = 15,
+    target_ret_pct: float = 10.0,
+    min_prob_trigger: float = 25.0,
+    max_dist_trigger: float = 2.2,
+    step_days: int = 5,
+) -> dict | None:
+    """Esegue un backtest rolling semplificato sui segnali generati dai k-analoghi."""
+    h = max(int(horizon_days), 1)
+    if df is None or df.empty or len(df) < max(180, h + 100):
+        return None
+
+    feat_df = compute_features(df, horizon_days=h).copy()
+    close = feat_df["Close"]
+    low = feat_df["Low"]
+
+    realized_ret = close.shift(-h) / close - 1.0
+    future_min_low = low.shift(-1).iloc[::-1].rolling(h, min_periods=1).min().iloc[::-1]
+    max_dd = (future_min_low / close - 1.0) * 100.0
+
+    feat_df["realized_ret_pct"] = realized_ret * 100.0
+    feat_df["max_dd_pct"] = max_dd
+
+    threshold = float(target_ret_pct) / 100.0
+    trades = []
+
+    start_idx = 120
+    end_idx = len(feat_df) - h - 1
+
+    for idx in range(start_idx, max(start_idx + 1, end_idx), max(int(step_days), 1)):
+        row_curr = feat_df.iloc[[idx]]
+        if row_curr[FEATURE_COLS].isna().any(axis=1).iloc[0]:
+            continue
+
+        cutoff = idx - h
+        if cutoff < 100:
+            continue
+
+        hist_pool = feat_df.iloc[:cutoff].copy()
+        hist_pool["fwd_ret"] = close.shift(-h).iloc[:cutoff] / close.iloc[:cutoff] - 1.0
+        hist_pool = hist_pool.dropna(subset=FEATURE_COLS + ["fwd_ret"])
+
+        if len(hist_pool) < max(k + 5, 60):
+            continue
+
+        scaler = StandardScaler()
+        X_hist = scaler.fit_transform(hist_pool[FEATURE_COLS])
+        X_curr = scaler.transform(row_curr[FEATURE_COLS])
+
+        nn = NearestNeighbors(n_neighbors=min(k, len(hist_pool)), metric="euclidean")
+        nn.fit(X_hist)
+        distances, indices = nn.kneighbors(X_curr)
+
+        avg_dist = float(np.mean(distances[0]))
+        fwd_analogs = hist_pool.iloc[indices[0]]["fwd_ret"].values
+        prob_sig = float(np.mean(fwd_analogs >= threshold) * 100.0)
+
+        if prob_sig >= min_prob_trigger and avg_dist <= max_dist_trigger:
+            r_val = feat_df["realized_ret_pct"].iloc[idx]
+            dd_val = feat_df["max_dd_pct"].iloc[idx]
+            if pd.notna(r_val):
+                trades.append(
+                    {
+                        "Data Ingresso": feat_df.index[idx].strftime("%Y-%m-%d"),
+                        "Prob. Segnale (%)": round(prob_sig, 1),
+                        "Dist. Media": round(avg_dist, 3),
+                        f"Rend. Reale {h}gg (%)": round(float(r_val), 2),
+                        f"Max Drawdown {h}gg (%)": round(float(dd_val), 2) if pd.notna(dd_val) else np.nan,
+                        "Target Raggiunto": bool(r_val >= float(target_ret_pct)),
+                    }
+                )
+
+    if not trades:
+        return {
+            "Operazioni": 0,
+            "Win Rate Target (%)": 0.0,
+            "Rend. Medio Reale (%)": 0.0,
+            "Rend. Mediano Reale (%)": 0.0,
+            "Peggiore Drawdown (%)": 0.0,
+            "Storico Operazioni": pd.DataFrame(),
+        }
+
+    trades_df = pd.DataFrame(trades)
+    ret_col = f"Rend. Reale {h}gg (%)"
+    dd_col = f"Max Drawdown {h}gg (%)"
+
+    return {
+        "Operazioni": int(len(trades_df)),
+        "Win Rate Target (%)": round(float(trades_df["Target Raggiunto"].mean() * 100.0), 1),
+        "Rend. Medio Reale (%)": round(float(trades_df[ret_col].mean()), 2),
+        "Rend. Mediano Reale (%)": round(float(trades_df[ret_col].median()), 2),
+        "Peggiore Drawdown (%)": round(float(trades_df[dd_col].min()), 2),
+        "Storico Operazioni": trades_df,
     }
 
 
