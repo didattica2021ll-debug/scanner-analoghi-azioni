@@ -676,7 +676,13 @@ def render_asset_tab(
             analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
             ret_col = detail_row.get("ret_col_label", f"Rend. {h_active}gg (%)")
 
-            # --- GRAFICO PREZZO 6M / 1A / 2A ---
+            # --- GRAFICO PREZZO 6M / 1A / 2A (SOLO LINEA + BOLLINGER) ---
+            show_boll = st.checkbox(
+                "Mostra Bande di Bollinger (SMA 20, ±2σ)",
+                value=False,
+                key=f"{section_key}_show_boll",
+            )
+
             price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
             if not price_df.empty:
                 price_df = price_df.sort_values("Data").copy()
@@ -696,19 +702,7 @@ def render_asset_tab(
 
                 line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
 
-                area_fill = (
-                    alt.Chart(price_df)
-                    .mark_area(opacity=0.14, color=line_color)
-                    .encode(
-                        x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
-                        y=alt.Y(
-                            "Close:Q",
-                            title="Prezzo di chiusura (rettificato)",
-                            scale=alt.Scale(zero=False, nice=True),
-                        ),
-                    )
-                )
-                base_line = (
+                price_line = (
                     alt.Chart(price_df)
                     .mark_line(color=line_color, strokeWidth=2.5)
                     .encode(
@@ -724,9 +718,63 @@ def render_asset_tab(
                         ],
                     )
                 )
-                price_chart = (area_fill + base_line).properties(
-                    height=260,
-                    title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
+
+                layers = [price_line]
+
+                if show_boll:
+                    boll_df = price_df.copy()
+                    boll_df["BB_mid"] = boll_df["Close"].rolling(20).mean()
+                    boll_df["BB_std"] = boll_df["Close"].rolling(20).std()
+                    boll_df["BB_upper"] = boll_df["BB_mid"] + 2.0 * boll_df["BB_std"]
+                    boll_df["BB_lower"] = boll_df["BB_mid"] - 2.0 * boll_df["BB_std"]
+                    boll_df = boll_df.dropna(subset=["BB_mid", "BB_upper", "BB_lower"])
+
+                    if not boll_df.empty:
+                        bb_mid_line = (
+                            alt.Chart(boll_df)
+                            .mark_line(color="#94a3b8", strokeWidth=1.5, strokeDash=[4, 3])
+                            .encode(
+                                x=alt.X("Data:T"),
+                                y=alt.Y("BB_mid:Q", scale=alt.Scale(zero=False, nice=True)),
+                                tooltip=[
+                                    alt.Tooltip("Data_str:N", title="Data"),
+                                    alt.Tooltip("BB_mid:Q", title="SMA 20", format="%.2f"),
+                                ],
+                            )
+                        )
+                        bb_upper_line = (
+                            alt.Chart(boll_df)
+                            .mark_line(color="#38bdf8", strokeWidth=1.2)
+                            .encode(
+                                x=alt.X("Data:T"),
+                                y=alt.Y("BB_upper:Q", scale=alt.Scale(zero=False, nice=True)),
+                                tooltip=[
+                                    alt.Tooltip("Data_str:N", title="Data"),
+                                    alt.Tooltip("BB_upper:Q", title="Banda sup. (+2σ)", format="%.2f"),
+                                ],
+                            )
+                        )
+                        bb_lower_line = (
+                            alt.Chart(boll_df)
+                            .mark_line(color="#f59e0b", strokeWidth=1.2)
+                            .encode(
+                                x=alt.X("Data:T"),
+                                y=alt.Y("BB_lower:Q", scale=alt.Scale(zero=False, nice=True)),
+                                tooltip=[
+                                    alt.Tooltip("Data_str:N", title="Data"),
+                                    alt.Tooltip("BB_lower:Q", title="Banda inf. (-2σ)", format="%.2f"),
+                                ],
+                            )
+                        )
+                        layers.extend([bb_lower_line, bb_upper_line, bb_mid_line])
+
+                price_chart = (
+                    alt.layer(*layers)
+                    .resolve_scale(y="shared")
+                    .properties(
+                        height=260,
+                        title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
+                    )
                 )
                 st.altair_chart(price_chart, use_container_width=True)
             else:
