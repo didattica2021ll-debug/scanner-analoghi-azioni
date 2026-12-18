@@ -992,12 +992,14 @@ def render_asset_tab(
             st.session_state[sig_key] = base_sig
             st.session_state[tickers_key] = ", ".join(base_list)
 
-        tickers_text = st.text_area(
-            f"Ticker ({len(base_list)} disponibili)",
-            height=72,
-            key=tickers_key,
-            help="Si aggiorna automaticamente al cambio paniere; puoi anche modificarlo o ridurlo a mano prima di avviare l'analisi.",
-        )
+        with st.expander(f"Ticker ({len(base_list)} disponibili)", expanded=False):
+            tickers_text = st.text_area(
+                "Elenco ticker",
+                height=44,
+                label_visibility="collapsed",
+                key=tickers_key,
+                help="Si aggiorna automaticamente al cambio paniere; puoi anche modificarlo o ridurlo a mano prima di avviare l'analisi.",
+            )
 
         run_btn = st.button(
             "Avvia analisi",
