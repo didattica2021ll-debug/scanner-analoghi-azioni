@@ -685,8 +685,7 @@ def render_asset_tab(
 
             price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
             if not price_df.empty:
-                price_df = price_df.sort_values("Data").copy()
-                price_df["Data_str"] = price_df["Data"].dt.strftime("%Y-%m-%d")
+                price_df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
 
                 start_p = float(price_df["Close"].iloc[0])
                 end_p = float(price_df["Close"].iloc[-1])
@@ -700,83 +699,23 @@ def render_asset_tab(
                 pm3.metric(f"Minimo {selected_range}", f"{min_p:.2f}")
                 pm4.metric(f"Massimo {selected_range}", f"{max_p:.2f}")
 
-                line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
-
-                price_line = (
-                    alt.Chart(price_df)
-                    .mark_line(color=line_color, strokeWidth=2.5)
-                    .encode(
-                        x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
-                        y=alt.Y(
-                            "Close:Q",
-                            title="Prezzo di chiusura (rettificato)",
-                            scale=alt.Scale(zero=False, nice=True),
-                        ),
-                        tooltip=[
-                            alt.Tooltip("Data_str:N", title="Data"),
-                            alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
-                        ],
-                    )
+                chart_df = pd.DataFrame(
+                    {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
+                    index=price_df["Data"],
                 )
-
-                layers = [price_line]
+                line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
+                colors = [line_color]
 
                 if show_boll:
-                    boll_df = price_df.copy()
-                    boll_df["BB_mid"] = boll_df["Close"].rolling(20).mean()
-                    boll_df["BB_std"] = boll_df["Close"].rolling(20).std()
-                    boll_df["BB_upper"] = boll_df["BB_mid"] + 2.0 * boll_df["BB_std"]
-                    boll_df["BB_lower"] = boll_df["BB_mid"] - 2.0 * boll_df["BB_std"]
-                    boll_df = boll_df.dropna(subset=["BB_mid", "BB_upper", "BB_lower"])
+                    mid = price_df["Close"].rolling(20).mean()
+                    std = price_df["Close"].rolling(20).std()
+                    chart_df["SMA 20"] = mid.to_numpy(dtype=float)
+                    chart_df["Banda sup. (+2σ)"] = (mid + 2.0 * std).to_numpy(dtype=float)
+                    chart_df["Banda inf. (-2σ)"] = (mid - 2.0 * std).to_numpy(dtype=float)
+                    colors.extend(["#94a3b8", "#38bdf8", "#f59e0b"])
 
-                    if not boll_df.empty:
-                        bb_mid_line = (
-                            alt.Chart(boll_df)
-                            .mark_line(color="#94a3b8", strokeWidth=1.5, strokeDash=[4, 3])
-                            .encode(
-                                x=alt.X("Data:T"),
-                                y=alt.Y("BB_mid:Q", scale=alt.Scale(zero=False, nice=True)),
-                                tooltip=[
-                                    alt.Tooltip("Data_str:N", title="Data"),
-                                    alt.Tooltip("BB_mid:Q", title="SMA 20", format="%.2f"),
-                                ],
-                            )
-                        )
-                        bb_upper_line = (
-                            alt.Chart(boll_df)
-                            .mark_line(color="#38bdf8", strokeWidth=1.2)
-                            .encode(
-                                x=alt.X("Data:T"),
-                                y=alt.Y("BB_upper:Q", scale=alt.Scale(zero=False, nice=True)),
-                                tooltip=[
-                                    alt.Tooltip("Data_str:N", title="Data"),
-                                    alt.Tooltip("BB_upper:Q", title="Banda sup. (+2σ)", format="%.2f"),
-                                ],
-                            )
-                        )
-                        bb_lower_line = (
-                            alt.Chart(boll_df)
-                            .mark_line(color="#f59e0b", strokeWidth=1.2)
-                            .encode(
-                                x=alt.X("Data:T"),
-                                y=alt.Y("BB_lower:Q", scale=alt.Scale(zero=False, nice=True)),
-                                tooltip=[
-                                    alt.Tooltip("Data_str:N", title="Data"),
-                                    alt.Tooltip("BB_lower:Q", title="Banda inf. (-2σ)", format="%.2f"),
-                                ],
-                            )
-                        )
-                        layers.extend([bb_lower_line, bb_upper_line, bb_mid_line])
-
-                price_chart = (
-                    alt.layer(*layers)
-                    .resolve_scale(y="shared")
-                    .properties(
-                        height=260,
-                        title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
-                    )
-                )
-                st.altair_chart(price_chart, use_container_width=True)
+                st.caption(f"{selected_ticker} — Andamento prezzo ({selected_range})")
+                st.line_chart(chart_df, height=280, color=colors, use_container_width=True)
             else:
                 st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
