@@ -54,6 +54,14 @@ def set_sell_watchlist(tickers: list[str]) -> None:
     st.session_state["sell_watchlist"] = clean
 
 
+def clear_portfolio_checkbox_keys(ticker: str) -> None:
+    t = str(ticker).strip().upper()
+    suffix = f"_in_portfolio_{t}"
+    keys_to_del = [k for k in st.session_state.keys() if str(k).endswith(suffix)]
+    for k in keys_to_del:
+        del st.session_state[k]
+
+
 def add_to_sell_watchlist(ticker: str) -> None:
     s = set(get_sell_watchlist())
     t = str(ticker).strip().upper()
@@ -67,6 +75,22 @@ def remove_from_sell_watchlist(ticker: str) -> None:
     t = str(ticker).strip().upper()
     s.discard(t)
     set_sell_watchlist(list(s))
+    clear_portfolio_checkbox_keys(t)
+
+
+def clear_all_sell_watchlist() -> None:
+    current = get_sell_watchlist()
+    set_sell_watchlist([])
+    for t in current:
+        clear_portfolio_checkbox_keys(t)
+
+
+def _toggle_portfolio_ticker(ticker: str, cb_key: str) -> None:
+    checked = bool(st.session_state.get(cb_key, False))
+    if checked:
+        add_to_sell_watchlist(ticker)
+    else:
+        remove_from_sell_watchlist(ticker)
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -399,26 +423,22 @@ def render_price_and_analogs_detail(
         cb_key = f"{section_key}_in_portfolio_{selected_ticker}"
         last_key = f"{section_key}_last_ticker"
 
-        # Riallinea sempre la spunta alla watchlist corrente (es. dopo eliminazione in Sell)
-        if st.session_state.get(last_key) != selected_ticker:
+        # Inizializza solo al cambio ticker o alla prima comparsa, così non sovrascrive il clic
+        if st.session_state.get(last_key) != selected_ticker or cb_key not in st.session_state:
             st.session_state[last_key] = selected_ticker
-        st.session_state[cb_key] = selected_ticker in sell_set
+            st.session_state[cb_key] = selected_ticker in sell_set
 
         p_col1, p_col2 = st.columns([1.7, 2.3])
         with p_col1:
-            checked = st.checkbox(
+            st.checkbox(
                 "Aggiungi in portafoglio",
                 key=cb_key,
+                on_change=_toggle_portfolio_ticker,
+                args=(selected_ticker, cb_key),
                 help="Salva il titolo nella scheda Sell finché non lo elimini manualmente.",
             )
         with p_col2:
-            if checked and selected_ticker not in sell_set:
-                add_to_sell_watchlist(selected_ticker)
-                sell_set = set(get_sell_watchlist())
-            elif not checked and selected_ticker in sell_set:
-                remove_from_sell_watchlist(selected_ticker)
-                sell_set = set(get_sell_watchlist())
-            st.caption(f"In portafoglio (Sell): {len(sell_set)} titoli")
+            st.caption(f"In portafoglio (Sell): {len(get_sell_watchlist())} titoli")
 
     c1, c2 = st.columns([2, 1])
 
@@ -893,7 +913,6 @@ def render_sell_portfolio_tab():
 
     watchlist = get_sell_watchlist()
 
-    # Barra portabilità (copia-incolla + Export/Import JSON)
     with st.container(border=True):
         c_paste, c_apply = st.columns([4, 1])
         with c_paste:
@@ -948,7 +967,6 @@ def render_sell_portfolio_tab():
         )
         return
 
-    # Elenco posizioni con pulsante Elimina per singolo titolo
     with st.expander(f"Gestisci posizioni ({len(watchlist)})", expanded=True):
         for ticker in watchlist:
             row_l, row_r = st.columns([5, 1])
@@ -958,12 +976,14 @@ def render_sell_portfolio_tab():
                 st.rerun()
 
         with st.expander("Svuota intero portafoglio"):
-            confirm_clear = st.checkbox("Confermo di voler rimuovere tutti i titoli", key="sell_clear_confirm")
+            confirm_clear = st.checkbox(
+                "Confermo di voler rimuovere tutti i titoli",
+                key="sell_clear_confirm",
+            )
             if st.button("Svuota tutto", disabled=not confirm_clear, key="sell_clear_btn"):
-                set_sell_watchlist([])
+                clear_all_sell_watchlist()
                 st.rerun()
 
-    # Parametri di controllo rischio/uscita
     p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
     with p1:
         horizon_days = st.slider("Orizzonte (giorni)", 5, 252, 15, step=1, key="sell_horizon")
@@ -1005,7 +1025,16 @@ def render_sell_portfolio_tab():
     df_sell["Alert Uscita"] = [_exit_label(r) for _, r in df_sell.iterrows()]
     df_sell = df_sell.sort_values(by=[med_col, p10_col], ascending=[True, True])
 
-    cols_sell = ["Ticker", "Azienda", "Alert Uscita", "Prezzo", med_col, p10_col, "Dist. Media", "Sintesi"]
+    cols_sell = [
+        "Ticker",
+        "Azienda",
+        "Alert Uscita",
+        "Prezzo",
+        med_col,
+        p10_col,
+        "Dist. Media",
+        "Sintesi",
+    ]
     st.dataframe(
         df_sell[cols_sell],
         column_config={
