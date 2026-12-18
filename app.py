@@ -859,11 +859,11 @@ def render_asset_tab(
 
         with p_col2:
             horizon_days = st.slider(
-                "Periodo (giorni: 5–252)",
+                "Periodo (giorni: 5–250)",
                 min_value=5,
-                max_value=252,
+                max_value=250,
                 value=default_horizon,
-                step=1,
+                step=5,
                 key=f"{section_key}_horizon",
                 help="Orizzonte temporale futuro in sedute di borsa su cui vengono misurati i rendimenti degli analoghi.",
             )
