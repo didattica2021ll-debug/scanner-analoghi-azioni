@@ -32,6 +32,12 @@ WATCHLIST_USA_BASE = [
     "AMD", "AVGO", "NFLX", "CRM", "PLTR", "COIN", "UBER",
 ]
 
+PRICE_RANGE_MAP = {
+    "6 mesi": "6mo",
+    "1 anno": "1y",
+    "2 anni": "2y",
+}
+
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_sp500_names_and_tickers() -> dict[str, str]:
@@ -159,6 +165,47 @@ def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> di
         else:
             market_map[t] = default_category or detect_market(tu)
     return market_map
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
+    """Scarica la serie storica dei prezzi di chiusura per il grafico di dettaglio."""
+    try:
+        df = yf.download(
+            tickers=ticker,
+            period=period,
+            interval="1d",
+            auto_adjust=True,
+            threads=False,
+            progress=False,
+        )
+        if df is None or df.empty:
+            return pd.DataFrame()
+
+        if isinstance(df.columns, pd.MultiIndex):
+            lvl0 = set(df.columns.get_level_values(0))
+            if "Close" in lvl0:
+                close_s = df["Close"]
+                if isinstance(close_s, pd.DataFrame):
+                    close_s = close_s.iloc[:, 0]
+            elif ticker in lvl0 and "Close" in df[ticker].columns:
+                close_s = df[ticker]["Close"]
+            else:
+                return pd.DataFrame()
+        else:
+            if "Close" not in df.columns:
+                return pd.DataFrame()
+            close_s = df["Close"]
+
+        out = pd.DataFrame(
+            {
+                "Data": pd.to_datetime(df.index),
+                "Close": pd.to_numeric(close_s, errors="coerce"),
+            }
+        )
+        return out.dropna(subset=["Close"]).reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -341,7 +388,7 @@ def render_asset_tab(
                 options=period_opts,
                 index=p_idx,
                 key=f"{section_key}_period",
-                help="Finestra storica scaricata: più è ampia, più episodi diversi entrano nel confronto (ma con possibili cambi di regime).",
+                help="Finestra storica scaricata: più è ampia, più episodi diversi entrano nel confronto.",
             )
 
         with p_col5:
@@ -475,8 +522,7 @@ def render_asset_tab(
         with st.expander("Filtri risultati", expanded=True):
             st.caption(
                 "Spostare a destra **Prob. minima** o a sinistra **Dist. Media** stringe la selezione; "
-                "spostare a destra **Rischio P10 minimo** esclude i ribassi storici più pesanti "
-                "(es. -40% include quasi tutto, -10% tiene solo i casi meno severi)."
+                "spostare a destra **Rischio P10 minimo** esclude i ribassi storici più pesanti."
             )
 
             f_top1, f_top2, f_top3, f_top4 = st.columns([1, 1, 1, 1])
@@ -498,8 +544,8 @@ def render_asset_tab(
                     default=sintesi_disponibili,
                     key=f"{section_key}_flt_sintesi",
                     help=(
-                        "Etichetta statistica: Favorevole = Match Alta + Prob. >= 30% + P10 >= -15%; "
-                        "Cautela = Match Bassa o Prob. < 15% o P10 < -20%; Da valutare = casi intermedi."
+                        "Favorevole: Match Alta + Prob. >= 30% + P10 >= -15%; "
+                        "Cautela: Match Bassa o Prob. < 15% o P10 < -20%; Da valutare: casi intermedi."
                     ),
                 )
             with f_top3:
@@ -508,7 +554,7 @@ def render_asset_tab(
                     options=qualita_disponibili,
                     default=qualita_disponibili,
                     key=f"{section_key}_flt_qual",
-                    help="Somiglianza media dei k analoghi (Alta: dist. <= 1.8, Media: <= 2.8, Bassa: > 2.8).",
+                    help="Alta: dist. <= 1.8, Media: <= 2.8, Bassa: > 2.8.",
                 )
             with f_top4:
                 filtro_rischio = st.multiselect(
@@ -516,7 +562,7 @@ def render_asset_tab(
                     options=rischio_disponibili,
                     default=rischio_disponibili,
                     key=f"{section_key}_flt_risk",
-                    help="Basato sul Rischio P10 (Basso: >= -8%, Medio: >= -18%, Alto: < -18%).",
+                    help="Basso: P10 >= -8%, Medio: >= -18%, Alto: < -18%.",
                 )
 
             f_bot1, f_bot2, f_bot3 = st.columns([1, 1, 1])
@@ -525,35 +571,21 @@ def render_asset_tab(
                     f"Prob. minima >= +{t_active:.1f}% (%)",
                     0, 90, 0, step=5,
                     key=f"{section_key}_min_prob",
-                    help="Più è alto, meno titoli passano: richiede che una quota maggiore di analoghi abbia raggiunto il target.",
+                    help="Più è alto, meno titoli passano.",
                 )
             with f_bot2:
                 max_dist = st.slider(
                     "Dist. Media massima",
                     0.5, 5.0, 3.0, step=0.1,
                     key=f"{section_key}_max_dist",
-                    help="Più è basso, più il filtro è severo: accetta solo analoghi tecnicamente vicini alla situazione attuale.",
+                    help="Più è basso, più il match richiesto è fedele.",
                 )
             with f_bot3:
                 min_p10 = st.slider(
                     "Rischio P10 minimo (%)",
                     -50, 0, -40, step=2,
                     key=f"{section_key}_min_p10",
-                    help="Soglia inferiore sul 10° percentile peggiore: avvicinandosi a 0% escludi i titoli con coda ribassista più ampia.",
-                )
-
-            with st.expander("Guida rapida ai parametri e alle soglie", expanded=False):
-                st.markdown(
-                    """
-| Parametro | Cosa misura | Effetto della variazione |
-| :--- | :--- | :--- |
-| **Prob. minima** | % analoghi sopra il rendimento target | ↑ più selettivo (meno risultati) |
-| **Dist. Media max** | Distanza euclidea media (kNN) sulle feature normalizzate | ↓ più severo (match più fedeli) |
-| **Rischio P10 min** | 10° percentile peggiore degli analoghi | ↑ verso 0% (scarta code ribassiste più dure) |
-| **Qualità Match** | Alta ≤ 1.8 · Media ≤ 2.8 · Bassa > 2.8 | Filtra la vicinanza tecnica storica |
-| **Profilo Rischio** | Basso ≥ -8% · Medio ≥ -18% · Alto < -18% | Filtra la severità della coda P10 |
-| **Sintesi** | **Favorevole**: Match Alta + Prob. ≥ 30% + P10 ≥ -15%<br>**Cautela**: Match Bassa o Prob. < 15% o P10 < -20%<br>**Da valutare**: casi intermedi | Screening rapido di priorità |
-"""
+                    help="Verso 0% esclude i ribassi storici più severi.",
                 )
 
         mask = (
@@ -622,16 +654,69 @@ def render_asset_tab(
         )
 
         if not df_filtered.empty:
-            st.markdown("### Dettaglio Analoghi Storici")
-            selected_ticker = st.selectbox(
-                "Scegli uno strumento per ispezionare i singoli episodi storici:",
-                options=df_filtered["Ticker"].tolist(),
-                key=f"{section_key}_detail_sel",
-            )
+            st.markdown("### Dettaglio Titolo e Analoghi Storici")
+            sel_col, range_col = st.columns([2, 1.2])
+            with sel_col:
+                selected_ticker = st.selectbox(
+                    "Scegli uno strumento per ispezionare prezzo e episodi storici:",
+                    options=df_filtered["Ticker"].tolist(),
+                    key=f"{section_key}_detail_sel",
+                )
+            with range_col:
+                selected_range = st.radio(
+                    "Orizzonte grafico prezzo",
+                    options=["6 mesi", "1 anno", "2 anni"],
+                    horizontal=True,
+                    key=f"{section_key}_price_range",
+                )
+
             detail_row = df_filtered[df_filtered["Ticker"] == selected_ticker].iloc[0]
             analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
             ret_col = detail_row.get("ret_col_label", f"Rend. {h_active}gg (%)")
 
+            # --- GRAFICO PREZZO 6M / 1A / 2A ---
+            price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
+            if not price_df.empty:
+                start_p = float(price_df["Close"].iloc[0])
+                end_p = float(price_df["Close"].iloc[-1])
+                min_p = float(price_df["Close"].min())
+                max_p = float(price_df["Close"].max())
+                var_pct = ((end_p / start_p) - 1.0) * 100.0 if start_p else 0.0
+
+                pm1, pm2, pm3, pm4 = st.columns(4)
+                pm1.metric(f"Variazione ({selected_range})", f"{var_pct:+.2f}%")
+                pm2.metric("Ultimo prezzo", f"{end_p:.2f}")
+                pm3.metric(f"Minimo {selected_range}", f"{min_p:.2f}")
+                pm4.metric(f"Massimo {selected_range}", f"{max_p:.2f}")
+
+                y_pad = max((max_p - min_p) * 0.08, 0.01)
+                line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
+
+                price_chart = (
+                    alt.Chart(price_df)
+                    .mark_line(color=line_color, strokeWidth=2)
+                    .encode(
+                        x=alt.X("Data:T", title="Data"),
+                        y=alt.Y(
+                            "Close:Q",
+                            title="Prezzo di chiusura (rettificato)",
+                            scale=alt.Scale(domain=[min_p - y_pad, max_p + y_pad]),
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Data:T", title="Data", format="%Y-%m-%d"),
+                            alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
+                        ],
+                    )
+                    .properties(
+                        height=250,
+                        title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
+                    )
+                )
+                st.altair_chart(price_chart, use_container_width=True)
+            else:
+                st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
+
+            # --- ANALOGHI STORICI ---
             c1, c2 = st.columns([2, 1])
 
             with c1:
