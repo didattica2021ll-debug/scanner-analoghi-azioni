@@ -11,9 +11,7 @@ import streamlit as st
 import yfinance as yf
 from scanner import (
     ETF_PRINCIPALI,
-    FONDI_PREDEFINITI,
     NOMI_FTSE_MIB,
-    TITOLI_STATO_ETF,
     TUTTI_NOMI_NOTI,
     analyze_single_df,
     classify_match_quality,
@@ -363,10 +361,6 @@ def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> di
         tu = t.upper().strip()
         if tu in ETF_PRINCIPALI:
             market_map[t] = "ETF"
-        elif tu in FONDI_PREDEFINITI:
-            market_map[t] = "Fondi"
-        elif tu in TITOLI_STATO_ETF:
-            market_map[t] = "Titoli di Stato (ETF)"
         elif tu.endswith(".MI") or tu in NOMI_FTSE_MIB:
             market_map[t] = "FTSE MIB"
         elif tu in nasdaq100:
@@ -421,6 +415,75 @@ def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
         return pd.DataFrame({"Data": idx, "Close": s.to_numpy(dtype=float)})
     except Exception:
         return pd.DataFrame()
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_seasonal_history(ticker: str, period: str = "10y") -> pd.DataFrame:
+    return fetch_price_history(ticker, period)
+
+
+def build_seasonal_window_table(
+    price_df: pd.DataFrame,
+    window_days: int = 15,
+    ref_date: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Tabella della finestra [-window_days, +window_days] intorno alla data di consultazione negli anni passati."""
+    if price_df is None or price_df.empty:
+        return pd.DataFrame()
+
+    df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).reset_index(drop=True)
+    dates = pd.to_datetime(df["Data"])
+    closes = df["Close"].to_numpy(dtype=float)
+
+    today = (
+        pd.Timestamp.today().normalize()
+        if ref_date is None
+        else pd.Timestamp(ref_date).normalize()
+    )
+    years = sorted(set(dates.dt.year.tolist()))
+    rows = []
+
+    for yr in years:
+        if yr >= today.year:
+            continue
+
+        try:
+            center = today.replace(year=yr)
+        except ValueError:
+            center = pd.Timestamp(year=yr, month=2, day=28)
+
+        diffs = (dates - center).abs()
+        pos = int(diffs.idxmin())
+        if diffs.iloc[pos] > pd.Timedelta(days=10):
+            continue
+
+        i_start = max(0, pos - window_days)
+        i_end = min(len(closes) - 1, pos + window_days)
+        if (pos - i_start) < 3 or (i_end - pos) < 3:
+            continue
+
+        p_center = closes[pos]
+        p_start = closes[i_start]
+        p_end = closes[i_end]
+        sub = closes[i_start : i_end + 1]
+
+        pre_pct = ((p_center / p_start) - 1.0) * 100.0 if p_start else 0.0
+        post_pct = ((p_end / p_center) - 1.0) * 100.0 if p_center else 0.0
+        win_pct = ((p_end / p_start) - 1.0) * 100.0 if p_start else 0.0
+        max_up_pct = ((sub.max() / p_center) - 1.0) * 100.0 if p_center else 0.0
+        max_dn_pct = ((sub.min() / p_center) - 1.0) * 100.0 if p_center else 0.0
+
+        rows.append({
+            "Anno": yr,
+            "Data rif.": dates.iloc[pos].strftime("%Y-%m-%d"),
+            f"Pre -{window_days}gg (%)": round(pre_pct, 2),
+            f"Post +{window_days}gg (%)": round(post_pct, 2),
+            f"Intorno ±{window_days}gg (%)": round(win_pct, 2),
+            "Max up (%)": round(max_up_pct, 2),
+            "Max down (%)": round(max_dn_pct, 2),
+        })
+
+    return pd.DataFrame(rows).sort_values("Anno", ascending=False)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -528,7 +591,7 @@ def render_price_and_analogs_detail(
     target_ret_pct: float,
     show_portfolio_checkbox: bool = True,
 ):
-    """Renderizza grafico prezzo, spunta portafoglio e analoghi storici per un titolo."""
+    """Renderizza grafico prezzo, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
 
@@ -690,6 +753,67 @@ def render_price_and_analogs_detail(
                 height=340,
             )
 
+    with st.expander("Stagionalità storica (±15 sedute intorno alla data odierna)", expanded=True):
+        seasonal_df = fetch_seasonal_history(selected_ticker, period="10y")
+        win_table = build_seasonal_window_table(seasonal_df, window_days=15)
+
+        if not win_table.empty:
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Media ±15gg", f"{win_table['Intorno ±15gg (%)'].mean():+.2f}%")
+            m2.metric("Mediana ±15gg", f"{win_table['Intorno ±15gg (%)'].median():+.2f}%")
+            pos_rate = (win_table["Intorno ±15gg (%)"] > 0).mean() * 100.0
+            m3.metric("Anni positivi", f"{pos_rate:.0f}%")
+
+            sc1, sc2 = st.columns([1.4, 1.6])
+            with sc1:
+                chart_df = win_table.sort_values("Anno", ascending=True).copy()
+                chart_df["Anno_str"] = chart_df["Anno"].astype(str)
+                col_win = "Intorno ±15gg (%)"
+                s_chart = (
+                    alt.Chart(chart_df)
+                    .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                    .encode(
+                        x=alt.X("Anno_str:N", sort=None, title="Anno"),
+                        y=alt.Y(f"{col_win}:Q", title="Variazione ±15gg (%)"),
+                        color=alt.condition(
+                            alt.datum[col_win] >= 0,
+                            alt.value("#16a34a"),
+                            alt.value("#dc2626"),
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Anno_str:N", title="Anno"),
+                            alt.Tooltip("Data rif.:N", title="Data rif."),
+                            alt.Tooltip("Pre -15gg (%):Q", format="+.2f"),
+                            alt.Tooltip("Post +15gg (%):Q", format="+.2f"),
+                            alt.Tooltip(f"{col_win}:Q", format="+.2f"),
+                        ],
+                    )
+                    .properties(height=280, title=f"{selected_ticker} — Stagionalità ±15gg per anno")
+                )
+                zero_s = (
+                    alt.Chart(pd.DataFrame({"y": [0.0]}))
+                    .mark_rule(strokeDash=[4, 4], color="#9ca3af")
+                    .encode(y="y:Q")
+                )
+                st.altair_chart(s_chart + zero_s, width="stretch")
+
+            with sc2:
+                st.dataframe(
+                    win_table,
+                    column_config={
+                        "Pre -15gg (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                        "Post +15gg (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                        "Intorno ±15gg (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                        "Max up (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                        "Max down (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                    },
+                    width="stretch",
+                    hide_index=True,
+                    height=280,
+                )
+        else:
+            st.info("Storico insufficiente per calcolare la finestra stagionale di ±15 sedute.")
+
 
 def render_asset_tab(
     section_key: str,
@@ -701,7 +825,7 @@ def render_asset_tab(
     default_category: str,
     allow_market_baskets: bool = False,
 ):
-    """Renderizza una scheda completa (Azioni, ETF, Fondi o Titoli di Stato)."""
+    """Renderizza una scheda completa (Azioni o ETF)."""
     st.caption(subtitle)
 
     OPZIONI_MERCATI = [
@@ -1288,11 +1412,9 @@ def render_sell_portfolio_tab():
 # --- HEADER & SEZIONI ---
 st.title("Scanner Mercati — Analoghi Storici")
 
-tab_azioni, tab_etf, tab_fondi, tab_bond, tab_sell = st.tabs([
+tab_azioni, tab_etf, tab_sell = st.tabs([
     "Azioni",
     "ETF",
-    "Fondi",
-    "Titoli di Stato",
     "Sell / Portafoglio",
 ])
 
@@ -1317,30 +1439,6 @@ with tab_etf:
         default_target_ret=5.0,
         default_period="5y",
         default_category="ETF",
-        allow_market_baskets=False,
-    )
-
-with tab_fondi:
-    render_asset_tab(
-        section_key="fondi",
-        subtitle="Analisi kNN su fondi predefiniti.",
-        default_tickers=sorted(list(FONDI_PREDEFINITI)),
-        default_horizon=30,
-        default_target_ret=5.0,
-        default_period="5y",
-        default_category="Fondi",
-        allow_market_baskets=False,
-    )
-
-with tab_bond:
-    render_asset_tab(
-        section_key="bond",
-        subtitle="Analisi kNN su ETF obbligazionari / titoli di Stato.",
-        default_tickers=sorted(list(TITOLI_STATO_ETF)),
-        default_horizon=30,
-        default_target_ret=3.0,
-        default_period="5y",
-        default_category="Titoli di Stato (ETF)",
         allow_market_baskets=False,
     )
 
