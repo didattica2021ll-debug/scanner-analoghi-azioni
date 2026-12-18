@@ -1444,14 +1444,15 @@ def render_sell_portfolio_tab():
         ascending=[True, True, True],
     ).drop(columns=["_alert_rank"])
 
-    st.caption(
-        "**Legenda** — "
-        "**Alert Uscita**: *Valuta uscita / Stop* (P10 < -18% o Mediano < -3%) · "
-        "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto) | "
-        "**Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · *Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio) | "
-        "**Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
-        "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)."
-    )
+    with st.expander("Legenda", expanded=False):
+        st.markdown(
+            "- **Alert Uscita**: *Valuta uscita / Stop* (P10 < -18% o Mediano < -3%) · "
+            "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto)\n"
+            "- **Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · "
+            "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\n"
+            "- **Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
+            "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)"
+        )
 
     cols_sell = [
         "Ticker",
@@ -1468,37 +1469,13 @@ def render_sell_portfolio_tab():
     st.dataframe(
         df_sell[cols_sell],
         column_config={
-            "Alert Uscita": st.column_config.TextColumn(
-                "Alert Uscita",
-                help=(
-                    "Variabili possibili:\n"
-                    "• Valuta uscita / Stop: Rischio P10 < -18% oppure Rend. Mediano < -3%\n"
-                    "• Attenzione: Rischio P10 < -10% oppure Rend. Mediano < 0%\n"
-                    "• Mantieni / Monitora: fuori dalle soglie di allerta sopra"
-                ),
-            ),
-            "Bias": st.column_config.TextColumn(
-                "Bias",
-                help=(
-                    "Variabili possibili:\n"
-                    "• Rialzista: Rend. Mediano > +1.5% e Rischio P10 > -12%\n"
-                    "• Ribassista: Rend. Mediano < -1.5% oppure Rischio P10 < -18%\n"
-                    "• Neutro: casi intermedi"
-                ),
-            ),
+            "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
+            "Bias": st.column_config.TextColumn("Bias"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
             p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
             "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
-            "Sintesi": st.column_config.TextColumn(
-                "Sintesi",
-                help=(
-                    "Variabili possibili:\n"
-                    "• Favorevole: Match Alta + Prob. Target >= 30% + P10 >= -15%\n"
-                    "• Cautela: Match Bassa, Prob. Target < 15% oppure P10 < -20%\n"
-                    "• Da valutare: configurazione intermedia"
-                ),
-            ),
+            "Sintesi": st.column_config.TextColumn("Sintesi"),
         },
         width="stretch",
         hide_index=True,
