@@ -160,10 +160,15 @@ def get_portfolio_id() -> str:
     return normalize_portfolio_id(st.session_state.get("portfolio_id", ""))
 
 
-def set_portfolio_id(portfolio_id: str, sync_url: bool = True) -> str:
+def set_portfolio_id(
+    portfolio_id: str,
+    sync_url: bool = True,
+    update_input_key: bool = False,
+) -> str:
     pid = normalize_portfolio_id(portfolio_id)
     st.session_state["portfolio_id"] = pid
-    st.session_state["sell_id_input"] = pid
+    if update_input_key:
+        st.session_state["sell_id_input"] = pid
     if sync_url:
         _sync_query_params(portfolio_id=pid)
     return pid
@@ -577,7 +582,7 @@ def render_price_and_analogs_detail(
                 key=cb_key,
                 on_change=_toggle_portfolio_ticker,
                 args=(selected_ticker, cb_key),
-                help="Aggiorna il portafoglio locale; ricorda di cliccare 'Salva su Cloud' in Sell per sincronizzarlo.",
+                help="Aggiorna il portafoglio locale; ricorda di cliccare 'Salva' in Sell per sincronizzarlo.",
             )
         with p_col2:
             st.caption(f"In portafoglio (Sell): {len(get_sell_watchlist())} titoli")
@@ -1056,7 +1061,9 @@ def render_sell_portfolio_tab():
     watchlist = get_sell_watchlist()
     current_pid = get_portfolio_id()
 
-    if "sell_id_input" not in st.session_state:
+    if "sell_pending_pid" in st.session_state:
+        st.session_state["sell_id_input"] = st.session_state.pop("sell_pending_pid")
+    elif "sell_id_input" not in st.session_state:
         st.session_state["sell_id_input"] = current_pid
 
     if st.session_state.get("cloud_status_msg"):
@@ -1077,26 +1084,29 @@ def render_sell_portfolio_tab():
             st.write("")
             if st.button("Genera ID", width="stretch", key="sell_gen_id_btn"):
                 new_id = generate_portfolio_id()
-                set_portfolio_id(new_id, sync_url=True)
+                set_portfolio_id(new_id, sync_url=True, update_input_key=False)
+                st.session_state["sell_pending_pid"] = new_id
                 st.session_state["_cloud_loaded_id"] = new_id
                 st.session_state["cloud_status_msg"] = (
-                    f"Nuovo ID generato: {new_id}. Clicca 'Salva su Cloud' per registrarlo."
+                    f"Nuovo ID generato: {new_id}. Clicca 'Salva' per registrarlo."
                 )
                 st.rerun()
         with load_col:
             st.write("")
             if st.button(
-                "Carica da Cloud",
+                "Carica",
                 width="stretch",
                 disabled=not _sync_url(),
                 key="sell_load_cloud_btn",
             ):
-                pid_to_load = set_portfolio_id(st.session_state.get("sell_id_input", ""), sync_url=True)
+                raw_input = st.session_state.get("sell_id_input", "")
+                pid_to_load = set_portfolio_id(raw_input, sync_url=True, update_input_key=False)
                 if not pid_to_load:
                     st.warning("Inserisci o genera un ID portafoglio valido.")
                 else:
                     ok, cloud_tickers, updated_at = load_portfolio_from_cloud(pid_to_load)
                     if ok:
+                        st.session_state["sell_pending_pid"] = pid_to_load
                         st.session_state["_cloud_loaded_id"] = pid_to_load
                         set_sell_watchlist(cloud_tickers, sync_url=True)
                         st.session_state["cloud_status_msg"] = (
@@ -1110,18 +1120,20 @@ def render_sell_portfolio_tab():
         with save_col:
             st.write("")
             if st.button(
-                "Salva su Cloud",
+                "Salva",
                 type="primary",
                 width="stretch",
                 disabled=not _sync_url(),
                 key="sell_save_cloud_btn",
             ):
-                pid_to_save = set_portfolio_id(st.session_state.get("sell_id_input", ""), sync_url=True)
+                raw_input = st.session_state.get("sell_id_input", "")
+                pid_to_save = set_portfolio_id(raw_input, sync_url=True, update_input_key=False)
                 if not pid_to_save:
                     st.warning("Inserisci o genera un ID portafoglio valido prima di salvare.")
                 else:
                     ok, updated_at = save_portfolio_to_cloud(pid_to_save, watchlist)
                     if ok:
+                        st.session_state["sell_pending_pid"] = pid_to_save
                         st.session_state["_cloud_loaded_id"] = pid_to_save
                         st.session_state["cloud_status_msg"] = (
                             f"Salvato {pid_to_save} ({len(watchlist)} posizioni"
@@ -1166,7 +1178,7 @@ def render_sell_portfolio_tab():
     if not watchlist:
         st.info(
             "Nessun titolo in portafoglio. Vai in una scheda **Buy**, apri **Dettaglio Titolo e Analoghi Storici** "
-            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker o carica un ID dal cloud."
+            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker o carica un ID."
         )
         return
 
