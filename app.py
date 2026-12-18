@@ -6,6 +6,7 @@ import altair as alt
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 from scanner import (
     ETF_PRINCIPALI,
@@ -40,18 +41,112 @@ PRICE_RANGE_MAP = {
     "5 anni": "5y",
 }
 
+LOCAL_STORAGE_KEY = "scanner_sell_watchlist_v1"
 
-# --- GESTIONE PORTAFOGLIO (ISOLATA PER SESSIONE + EXPORT/IMPORT JSON) ---
+
+# --- PERSISTENZA LOCALE NEL BROWSER (localStorage + query_params + session_state) ---
+def _sync_local_storage_write(tickers: list[str]) -> None:
+    """Scrive la watchlist nel localStorage del browser solo quando cambia."""
+    payload = json.dumps(tickers)
+    sig = f"ls_write_{payload}"
+    if st.session_state.get("_last_ls_sig") == sig:
+        return
+    st.session_state["_last_ls_sig"] = sig
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                window.localStorage.setItem({json.dumps(LOCAL_STORAGE_KEY)}, {json.dumps(payload)});
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def _sync_local_storage_clear() -> None:
+    """Rimuove la chiave dal localStorage allo svuotamento esplicito."""
+    st.session_state["_last_ls_sig"] = "ls_write_[]"
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                window.localStorage.removeItem({json.dumps(LOCAL_STORAGE_KEY)});
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def _sync_local_storage_read_once() -> None:
+    """Al primo caricamento, se l'URL non ha ?sell=, recupera da localStorage e riallinea l'URL."""
+    if st.session_state.get("_ls_bootstrapped"):
+        return
+    st.session_state["_ls_bootstrapped"] = True
+
+    if "sell" in st.query_params:
+        return
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                const raw = window.localStorage.getItem({json.dumps(LOCAL_STORAGE_KEY)});
+                if (!raw) return;
+                const parsed = JSON.parse(raw);
+                if (!Array.isArray(parsed) || parsed.length === 0) return;
+                const clean = parsed
+                    .map(x => String(x).trim().toUpperCase())
+                    .filter(Boolean);
+                if (!clean.length) return;
+
+                const parentUrl = new URL(window.parent.location.href);
+                if (!parentUrl.searchParams.get("sell")) {{
+                    parentUrl.searchParams.set("sell", clean.join(","));
+                    window.parent.location.replace(parentUrl.toString());
+                }}
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 def get_sell_watchlist() -> list[str]:
-    raw = st.session_state.setdefault("sell_watchlist", [])
+    _sync_local_storage_read_once()
+    if "sell_watchlist" not in st.session_state:
+        qp = st.query_params.get("sell", "")
+        st.session_state["sell_watchlist"] = parse_tickers(qp) if qp else []
+    raw = st.session_state.get("sell_watchlist", [])
     clean = sorted({str(t).strip().upper() for t in raw if str(t).strip()})
     st.session_state["sell_watchlist"] = clean
     return clean
 
 
-def set_sell_watchlist(tickers: list[str]) -> None:
+def set_sell_watchlist(tickers: list[str], *, persist_local: bool = True) -> None:
     clean = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
     st.session_state["sell_watchlist"] = clean
+    if clean:
+        st.query_params["sell"] = ",".join(clean)
+    else:
+        st.query_params.pop("sell", None)
+
+    if persist_local:
+        if clean:
+            _sync_local_storage_write(clean)
+        else:
+            _sync_local_storage_clear()
 
 
 def clear_portfolio_checkbox_keys(ticker: str) -> None:
@@ -80,7 +175,7 @@ def remove_from_sell_watchlist(ticker: str) -> None:
 
 def clear_all_sell_watchlist() -> None:
     current = get_sell_watchlist()
-    set_sell_watchlist([])
+    set_sell_watchlist([], persist_local=True)
     for t in current:
         clear_portfolio_checkbox_keys(t)
 
@@ -91,6 +186,9 @@ def _toggle_portfolio_ticker(ticker: str, cb_key: str) -> None:
         add_to_sell_watchlist(ticker)
     else:
         remove_from_sell_watchlist(ticker)
+
+
+get_sell_watchlist()
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -423,7 +521,6 @@ def render_price_and_analogs_detail(
         cb_key = f"{section_key}_in_portfolio_{selected_ticker}"
         last_key = f"{section_key}_last_ticker"
 
-        # Inizializza solo al cambio ticker o alla prima comparsa, così non sovrascrive il clic
         if st.session_state.get(last_key) != selected_ticker or cb_key not in st.session_state:
             st.session_state[last_key] = selected_ticker
             st.session_state[cb_key] = selected_ticker in sell_set
@@ -435,7 +532,7 @@ def render_price_and_analogs_detail(
                 key=cb_key,
                 on_change=_toggle_portfolio_ticker,
                 args=(selected_ticker, cb_key),
-                help="Salva il titolo nella scheda Sell finché non lo elimini manualmente.",
+                help="Salva il titolo in localStorage e nella scheda Sell finché non lo elimini.",
             )
         with p_col2:
             st.caption(f"In portafoglio (Sell): {len(get_sell_watchlist())} titoli")
@@ -907,7 +1004,7 @@ def render_asset_tab(
 def render_sell_portfolio_tab():
     """Scheda Sell / Portafoglio: monitoraggio rischio, eliminazione e portabilità JSON/testo."""
     st.caption(
-        "Monitora i titoli salvati nel tuo portafoglio (isolati nella sessione corrente). "
+        "Monitora i titoli salvati nel tuo portafoglio (localStorage + URL corrente). "
         "Non influenza le scansioni Buy; puoi eliminarli singolarmente o spostarli tra PC e telefono."
     )
 
