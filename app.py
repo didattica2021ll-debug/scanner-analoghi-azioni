@@ -197,13 +197,15 @@ def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
                 return pd.DataFrame()
             close_s = df["Close"]
 
-        out = pd.DataFrame(
-            {
-                "Data": pd.to_datetime(df.index),
-                "Close": pd.to_numeric(close_s, errors="coerce"),
-            }
-        )
-        return out.dropna(subset=["Close"]).reset_index(drop=True)
+        s = pd.to_numeric(close_s, errors="coerce").dropna()
+        if s.empty:
+            return pd.DataFrame()
+
+        idx = pd.to_datetime(s.index)
+        if getattr(idx, "tz", None) is not None:
+            idx = idx.tz_localize(None)
+
+        return pd.DataFrame({"Data": idx, "Close": s.to_numpy(dtype=float)})
     except Exception:
         return pd.DataFrame()
 
@@ -677,6 +679,9 @@ def render_asset_tab(
             # --- GRAFICO PREZZO 6M / 1A / 2A ---
             price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
             if not price_df.empty:
+                price_df = price_df.sort_values("Data").copy()
+                price_df["Data_str"] = price_df["Data"].dt.strftime("%Y-%m-%d")
+
                 start_p = float(price_df["Close"].iloc[0])
                 end_p = float(price_df["Close"].iloc[-1])
                 min_p = float(price_df["Close"].min())
@@ -689,28 +694,39 @@ def render_asset_tab(
                 pm3.metric(f"Minimo {selected_range}", f"{min_p:.2f}")
                 pm4.metric(f"Massimo {selected_range}", f"{max_p:.2f}")
 
-                y_pad = max((max_p - min_p) * 0.08, 0.01)
                 line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
 
-                price_chart = (
+                area_fill = (
                     alt.Chart(price_df)
-                    .mark_line(color=line_color, strokeWidth=2)
+                    .mark_area(opacity=0.14, color=line_color)
                     .encode(
-                        x=alt.X("Data:T", title="Data"),
+                        x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
                         y=alt.Y(
                             "Close:Q",
                             title="Prezzo di chiusura (rettificato)",
-                            scale=alt.Scale(domain=[min_p - y_pad, max_p + y_pad]),
+                            scale=alt.Scale(zero=False, nice=True),
+                        ),
+                    )
+                )
+                base_line = (
+                    alt.Chart(price_df)
+                    .mark_line(color=line_color, strokeWidth=2.5)
+                    .encode(
+                        x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
+                        y=alt.Y(
+                            "Close:Q",
+                            title="Prezzo di chiusura (rettificato)",
+                            scale=alt.Scale(zero=False, nice=True),
                         ),
                         tooltip=[
-                            alt.Tooltip("Data:T", title="Data", format="%Y-%m-%d"),
+                            alt.Tooltip("Data_str:N", title="Data"),
                             alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
                         ],
                     )
-                    .properties(
-                        height=250,
-                        title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
-                    )
+                )
+                price_chart = (area_fill + base_line).properties(
+                    height=260,
+                    title=f"{selected_ticker} — Andamento prezzo ({selected_range})",
                 )
                 st.altair_chart(price_chart, use_container_width=True)
             else:
