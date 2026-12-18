@@ -1,4 +1,5 @@
 import io
+import json
 import re
 
 import altair as alt
@@ -38,6 +39,34 @@ PRICE_RANGE_MAP = {
     "2 anni": "2y",
     "5 anni": "5y",
 }
+
+
+# --- GESTIONE PORTAFOGLIO (ISOLATA PER SESSIONE + EXPORT/IMPORT JSON) ---
+def get_sell_watchlist() -> list[str]:
+    raw = st.session_state.setdefault("sell_watchlist", [])
+    clean = sorted({str(t).strip().upper() for t in raw if str(t).strip()})
+    st.session_state["sell_watchlist"] = clean
+    return clean
+
+
+def set_sell_watchlist(tickers: list[str]) -> None:
+    clean = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
+    st.session_state["sell_watchlist"] = clean
+
+
+def add_to_sell_watchlist(ticker: str) -> None:
+    s = set(get_sell_watchlist())
+    t = str(ticker).strip().upper()
+    if t:
+        s.add(t)
+        set_sell_watchlist(list(s))
+
+
+def remove_from_sell_watchlist(ticker: str) -> None:
+    s = set(get_sell_watchlist())
+    t = str(ticker).strip().upper()
+    s.discard(t)
+    set_sell_watchlist(list(s))
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -317,6 +346,182 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     out["Sintesi"] = out["Sintesi"].fillna("Da valutare")
 
     return out
+
+
+def render_price_and_analogs_detail(
+    section_key: str,
+    selected_ticker: str,
+    detail_row: pd.Series,
+    horizon_days: int,
+    target_ret_pct: float,
+    show_portfolio_checkbox: bool = True,
+):
+    """Renderizza grafico prezzo, spunta portafoglio e analoghi storici per un titolo."""
+    analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
+    ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
+
+    range_col = st.radio(
+        "Orizzonte grafico prezzo",
+        options=["6 mesi", "1 anno", "2 anni", "5 anni"],
+        horizontal=True,
+        key=f"{section_key}_price_range",
+    )
+
+    price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[range_col])
+    if not price_df.empty:
+        price_df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
+
+        start_p = float(price_df["Close"].iloc[0])
+        end_p = float(price_df["Close"].iloc[-1])
+        min_p = float(price_df["Close"].min())
+        max_p = float(price_df["Close"].max())
+        var_pct = ((end_p / start_p) - 1.0) * 100.0 if start_p else 0.0
+
+        pm1, pm2, pm3, pm4 = st.columns(4)
+        pm1.metric(f"Variazione ({range_col})", f"{var_pct:+.2f}%")
+        pm2.metric("Ultimo prezzo", f"{end_p:.2f}")
+        pm3.metric(f"Minimo {range_col}", f"{min_p:.2f}")
+        pm4.metric(f"Massimo {range_col}", f"{max_p:.2f}")
+
+        line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
+        st.caption(f"{selected_ticker} — Andamento prezzo ({range_col})")
+
+        line_series = pd.DataFrame(
+            {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
+            index=price_df["Data"],
+        )
+        st.line_chart(line_series, height=280, color=[line_color], width="stretch")
+    else:
+        st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
+
+    if show_portfolio_checkbox:
+        sell_set = set(get_sell_watchlist())
+        cb_key = f"{section_key}_in_portfolio_{selected_ticker}"
+        last_key = f"{section_key}_last_ticker"
+
+        # Riallinea sempre la spunta alla watchlist corrente (es. dopo eliminazione in Sell)
+        if st.session_state.get(last_key) != selected_ticker:
+            st.session_state[last_key] = selected_ticker
+        st.session_state[cb_key] = selected_ticker in sell_set
+
+        p_col1, p_col2 = st.columns([1.7, 2.3])
+        with p_col1:
+            checked = st.checkbox(
+                "Aggiungi in portafoglio",
+                key=cb_key,
+                help="Salva il titolo nella scheda Sell finché non lo elimini manualmente.",
+            )
+        with p_col2:
+            if checked and selected_ticker not in sell_set:
+                add_to_sell_watchlist(selected_ticker)
+                sell_set = set(get_sell_watchlist())
+            elif not checked and selected_ticker in sell_set:
+                remove_from_sell_watchlist(selected_ticker)
+                sell_set = set(get_sell_watchlist())
+            st.caption(f"In portafoglio (Sell): {len(sell_set)} titoli")
+
+    c1, c2 = st.columns([2, 1])
+
+    with c1:
+        if (
+            isinstance(analog_df, pd.DataFrame)
+            and not analog_df.empty
+            and {"Data", ret_col}.issubset(analog_df.columns)
+        ):
+            plot_df = analog_df.copy()
+            plot_df["Data_str"] = plot_df["Data"].astype(str)
+            rend_clean = (
+                plot_df[ret_col]
+                .astype(str)
+                .str.replace("%", "", regex=False)
+                .str.replace(",", ".", regex=False)
+                .str.strip()
+            )
+            plot_df["Rend_num"] = pd.to_numeric(rend_clean, errors="coerce")
+            plot_df = plot_df.dropna(subset=["Rend_num"])
+
+            plot_df["Esito"] = plot_df["Rend_num"].apply(
+                lambda x: f"Target (>= +{target_ret_pct:.1f}%)"
+                if x >= target_ret_pct
+                else ("Positivo (0%..target)" if x >= 0 else "Negativo (< 0%)")
+            )
+
+            y_min = min(-5.0, float(plot_df["Rend_num"].min()) * 1.1)
+            y_max = max(target_ret_pct + 2.0, float(plot_df["Rend_num"].max()) * 1.1)
+
+            bars = (
+                alt.Chart(plot_df)
+                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .encode(
+                    x=alt.X(
+                        "Data_str:N",
+                        sort=None,
+                        title="Data episodio storico",
+                        axis=alt.Axis(labelAngle=-35),
+                    ),
+                    y=alt.Y(
+                        "Rend_num:Q",
+                        title=f"Rendimento a {horizon_days} sedute (%)",
+                        scale=alt.Scale(domain=[y_min, y_max]),
+                    ),
+                    color=alt.Color(
+                        "Esito:N",
+                        title="Fascia rendimento",
+                        scale=alt.Scale(
+                            domain=[
+                                f"Target (>= +{target_ret_pct:.1f}%)",
+                                "Positivo (0%..target)",
+                                "Negativo (< 0%)",
+                            ],
+                            range=["#16a34a", "#3b82f6", "#dc2626"],
+                        ),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("Data_str:N", title="Data"),
+                        alt.Tooltip("Rend_num:Q", title=ret_col, format="+.2f"),
+                        alt.Tooltip("Esito:N", title="Fascia"),
+                    ],
+                )
+            )
+
+            zero_line = (
+                alt.Chart(pd.DataFrame({"y": [0.0]}))
+                .mark_rule(strokeDash=[4, 4], color="#9ca3af")
+                .encode(y="y:Q")
+            )
+            target_line = (
+                alt.Chart(pd.DataFrame({"y": [target_ret_pct]}))
+                .mark_rule(strokeDash=[2, 2], color="#22c55e")
+                .encode(y="y:Q")
+            )
+
+            chart = (bars + zero_line + target_line).properties(
+                height=340,
+                title=f"{selected_ticker} — Rendimenti a {horizon_days} sedute nei {len(plot_df)} analoghi",
+            )
+            st.altair_chart(chart, width="stretch")
+        else:
+            st.info("Nessun dettaglio analoghi disponibile per questo strumento.")
+
+    with c2:
+        if isinstance(analog_df, pd.DataFrame) and not analog_df.empty:
+            table_analog = (
+                analog_df.sort_values(ret_col, ascending=False)
+                if ret_col in analog_df.columns
+                else analog_df
+            )
+            analog_col_cfg = {}
+            if ret_col in table_analog.columns:
+                analog_col_cfg[ret_col] = st.column_config.NumberColumn(
+                    ret_col, format="%+.2f%%"
+                )
+            st.dataframe(
+                table_analog,
+                column_config=analog_col_cfg,
+                width="stretch",
+                hide_index=True,
+                height=340,
+            )
 
 
 def render_asset_tab(
@@ -658,176 +863,193 @@ def render_asset_tab(
 
         if not df_filtered.empty:
             st.markdown("### Dettaglio Titolo e Analoghi Storici")
-            sel_col, range_col = st.columns([2, 1.4])
-            with sel_col:
-                selected_ticker = st.selectbox(
-                    "Scegli uno strumento per ispezionare prezzo e episodi storici:",
-                    options=df_filtered["Ticker"].tolist(),
-                    key=f"{section_key}_detail_sel",
-                )
-            with range_col:
-                selected_range = st.radio(
-                    "Orizzonte grafico prezzo",
-                    options=["6 mesi", "1 anno", "2 anni", "5 anni"],
-                    horizontal=True,
-                    key=f"{section_key}_price_range",
-                )
-
+            selected_ticker = st.selectbox(
+                "Scegli uno strumento per ispezionare prezzo e episodi storici:",
+                options=df_filtered["Ticker"].tolist(),
+                key=f"{section_key}_detail_sel",
+            )
             detail_row = df_filtered[df_filtered["Ticker"] == selected_ticker].iloc[0]
-            analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
-            ret_col = detail_row.get("ret_col_label", f"Rend. {h_active}gg (%)")
 
-            # --- GRAFICO PREZZO 6M / 1A / 2A / 5A (SOLO LINEA) ---
-            price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
-            if not price_df.empty:
-                price_df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
-
-                start_p = float(price_df["Close"].iloc[0])
-                end_p = float(price_df["Close"].iloc[-1])
-                min_p = float(price_df["Close"].min())
-                max_p = float(price_df["Close"].max())
-                var_pct = ((end_p / start_p) - 1.0) * 100.0 if start_p else 0.0
-
-                pm1, pm2, pm3, pm4 = st.columns(4)
-                pm1.metric(f"Variazione ({selected_range})", f"{var_pct:+.2f}%")
-                pm2.metric("Ultimo prezzo", f"{end_p:.2f}")
-                pm3.metric(f"Minimo {selected_range}", f"{min_p:.2f}")
-                pm4.metric(f"Massimo {selected_range}", f"{max_p:.2f}")
-
-                line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
-                st.caption(f"{selected_ticker} — Andamento prezzo ({selected_range})")
-
-                line_series = pd.DataFrame(
-                    {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
-                    index=price_df["Data"],
-                )
-                st.line_chart(line_series, height=280, color=[line_color], width="stretch")
-            else:
-                st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
-
-            # --- ANALOGHI STORICI ---
-            c1, c2 = st.columns([2, 1])
-
-            with c1:
-                if (
-                    isinstance(analog_df, pd.DataFrame)
-                    and not analog_df.empty
-                    and {"Data", ret_col}.issubset(analog_df.columns)
-                ):
-                    plot_df = analog_df.copy()
-                    plot_df["Data_str"] = plot_df["Data"].astype(str)
-                    rend_clean = (
-                        plot_df[ret_col]
-                        .astype(str)
-                        .str.replace("%", "", regex=False)
-                        .str.replace(",", ".", regex=False)
-                        .str.strip()
-                    )
-                    plot_df["Rend_num"] = pd.to_numeric(rend_clean, errors="coerce")
-                    plot_df = plot_df.dropna(subset=["Rend_num"])
-
-                    plot_df["Esito"] = plot_df["Rend_num"].apply(
-                        lambda x: f"Target (>= +{t_active:.1f}%)"
-                        if x >= t_active
-                        else ("Positivo (0%..target)" if x >= 0 else "Negativo (< 0%)")
-                    )
-
-                    y_min = min(-5.0, float(plot_df["Rend_num"].min()) * 1.1)
-                    y_max = max(t_active + 2.0, float(plot_df["Rend_num"].max()) * 1.1)
-
-                    bars = (
-                        alt.Chart(plot_df)
-                        .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-                        .encode(
-                            x=alt.X(
-                                "Data_str:N",
-                                sort=None,
-                                title="Data episodio storico",
-                                axis=alt.Axis(labelAngle=-35),
-                            ),
-                            y=alt.Y(
-                                "Rend_num:Q",
-                                title=f"Rendimento a {h_active} sedute (%)",
-                                scale=alt.Scale(domain=[y_min, y_max]),
-                            ),
-                            color=alt.Color(
-                                "Esito:N",
-                                title="Fascia rendimento",
-                                scale=alt.Scale(
-                                    domain=[
-                                        f"Target (>= +{t_active:.1f}%)",
-                                        "Positivo (0%..target)",
-                                        "Negativo (< 0%)",
-                                    ],
-                                    range=["#16a34a", "#3b82f6", "#dc2626"],
-                                ),
-                            ),
-                            tooltip=[
-                                alt.Tooltip("Data_str:N", title="Data"),
-                                alt.Tooltip("Rend_num:Q", title=ret_col, format="+.2f"),
-                                alt.Tooltip("Esito:N", title="Fascia"),
-                            ],
-                        )
-                    )
-
-                    zero_line = (
-                        alt.Chart(pd.DataFrame({"y": [0.0]}))
-                        .mark_rule(strokeDash=[4, 4], color="#9ca3af")
-                        .encode(y="y:Q")
-                    )
-                    target_line = (
-                        alt.Chart(pd.DataFrame({"y": [t_active]}))
-                        .mark_rule(strokeDash=[2, 2], color="#22c55e")
-                        .encode(y="y:Q")
-                    )
-
-                    chart = (bars + zero_line + target_line).properties(
-                        height=340,
-                        title=f"{selected_ticker} — Rendimenti a {h_active} sedute nei {len(plot_df)} analoghi",
-                    )
-                    st.altair_chart(chart, width="stretch")
-                else:
-                    st.info("Nessun dettaglio analoghi disponibile per questo strumento.")
-
-            with c2:
-                if isinstance(analog_df, pd.DataFrame) and not analog_df.empty:
-                    table_analog = (
-                        analog_df.sort_values(ret_col, ascending=False)
-                        if ret_col in analog_df.columns
-                        else analog_df
-                    )
-                    analog_col_cfg = {}
-                    if ret_col in table_analog.columns:
-                        analog_col_cfg[ret_col] = st.column_config.NumberColumn(
-                            ret_col, format="%+.2f%%"
-                        )
-                    st.dataframe(
-                        table_analog,
-                        column_config=analog_col_cfg,
-                        width="stretch",
-                        hide_index=True,
-                        height=340,
-                    )
+            render_price_and_analogs_detail(
+                section_key=section_key,
+                selected_ticker=selected_ticker,
+                detail_row=detail_row,
+                horizon_days=h_active,
+                target_ret_pct=t_active,
+                show_portfolio_checkbox=True,
+            )
         else:
             st.info("Nessun risultato soddisfa i filtri attivi.")
     else:
         st.info("Imposta i parametri qui sopra e clicca su **Avvia analisi**.")
 
 
+def render_sell_portfolio_tab():
+    """Scheda Sell / Portafoglio: monitoraggio rischio, eliminazione e portabilità JSON/testo."""
+    st.caption(
+        "Monitora i titoli salvati nel tuo portafoglio (isolati nella sessione corrente). "
+        "Non influenza le scansioni Buy; puoi eliminarli singolarmente o spostarli tra PC e telefono."
+    )
+
+    watchlist = get_sell_watchlist()
+
+    # Barra portabilità (copia-incolla + Export/Import JSON)
+    with st.container(border=True):
+        c_paste, c_apply = st.columns([4, 1])
+        with c_paste:
+            paste_text = st.text_input(
+                "Aggiungi o sincronizza ticker (es. UCG.MI, ENI.MI, AAPL)",
+                placeholder="Lascia vuoto o incolla una lista separata da virgole...",
+                key="sell_sync_input",
+            )
+        with c_apply:
+            st.write("")
+            if st.button("Aggiungi", width="stretch", key="sell_sync_add_btn"):
+                added = parse_tickers(paste_text)
+                if added:
+                    set_sell_watchlist(watchlist + added)
+                    st.rerun()
+
+        b1, b2, b3 = st.columns([1.2, 1.4, 1.4])
+        with b1:
+            st.caption(f"Posizioni salvate: **{len(watchlist)}**")
+        with b2:
+            st.download_button(
+                "Esporta JSON",
+                data=json.dumps(watchlist, indent=2),
+                file_name="portafoglio_sell.json",
+                mime="application/json",
+                width="stretch",
+                disabled=not watchlist,
+                key="sell_export_json",
+            )
+        with b3:
+            uploaded = st.file_uploader(
+                "Importa JSON",
+                type=["json"],
+                label_visibility="collapsed",
+                key="sell_import_json",
+            )
+            if uploaded is not None:
+                try:
+                    data = json.loads(uploaded.getvalue().decode("utf-8"))
+                    if isinstance(data, list):
+                        set_sell_watchlist(data)
+                        st.rerun()
+                    else:
+                        st.warning("Il JSON deve contenere una lista di ticker.")
+                except Exception:
+                    st.warning("File JSON non valido.")
+
+    if not watchlist:
+        st.info(
+            "Nessun titolo in portafoglio. Vai in una scheda **Buy**, apri **Dettaglio Titolo e Analoghi Storici** "
+            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker qui sopra."
+        )
+        return
+
+    # Elenco posizioni con pulsante Elimina per singolo titolo
+    with st.expander(f"Gestisci posizioni ({len(watchlist)})", expanded=True):
+        for ticker in watchlist:
+            row_l, row_r = st.columns([5, 1])
+            row_l.write(f"**{ticker}**")
+            if row_r.button("Elimina", key=f"sell_del_{ticker}", width="stretch"):
+                remove_from_sell_watchlist(ticker)
+                st.rerun()
+
+        with st.expander("Svuota intero portafoglio"):
+            confirm_clear = st.checkbox("Confermo di voler rimuovere tutti i titoli", key="sell_clear_confirm")
+            if st.button("Svuota tutto", disabled=not confirm_clear, key="sell_clear_btn"):
+                set_sell_watchlist([])
+                st.rerun()
+
+    # Parametri di controllo rischio/uscita
+    p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
+    with p1:
+        horizon_days = st.slider("Orizzonte (giorni)", 5, 252, 15, step=1, key="sell_horizon")
+    with p2:
+        target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
+    with p3:
+        period = st.selectbox("Storico", ["1y", "2y", "3y", "5y", "10y"], index=3, key="sell_period")
+    with p4:
+        k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
+
+    raw_results = run_full_scan(
+        tuple(watchlist),
+        period=period,
+        k=k_neighbors,
+        horizon_days=horizon_days,
+        target_ret_pct=target_ret_pct,
+        default_category="Portafoglio",
+    )
+
+    if not raw_results:
+        st.warning("Impossibile calcolare le metriche per i ticker in portafoglio.")
+        return
+
+    df_sell = ensure_result_schema(pd.DataFrame(raw_results))
+    med_col = f"Rend. Mediano {horizon_days}gg"
+    p10_col = f"Rischio P10 {horizon_days}gg"
+    df_sell[med_col] = df_sell.get("Rend. Mediano", 0.0)
+    df_sell[p10_col] = df_sell.get("Rischio P10", 0.0)
+
+    def _exit_label(row) -> str:
+        p10 = float(row.get("Rischio P10", 0.0))
+        med = float(row.get("Rend. Mediano", 0.0))
+        if p10 < -18.0 or med < -3.0:
+            return "Valuta uscita / Stop"
+        if p10 < -10.0 or med < 0.0:
+            return "Attenzione"
+        return "Mantieni / Monitora"
+
+    df_sell["Alert Uscita"] = [_exit_label(r) for _, r in df_sell.iterrows()]
+    df_sell = df_sell.sort_values(by=[med_col, p10_col], ascending=[True, True])
+
+    cols_sell = ["Ticker", "Azienda", "Alert Uscita", "Prezzo", med_col, p10_col, "Dist. Media", "Sintesi"]
+    st.dataframe(
+        df_sell[cols_sell],
+        column_config={
+            "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
+            med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
+            p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
+            "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
+        },
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.markdown("### Dettaglio Posizione in Portafoglio")
+    selected_sell_ticker = st.selectbox(
+        "Seleziona una posizione da ispezionare:",
+        options=df_sell["Ticker"].tolist(),
+        key="sell_detail_sel",
+    )
+    row_sel = df_sell[df_sell["Ticker"] == selected_sell_ticker].iloc[0]
+    render_price_and_analogs_detail(
+        section_key="sell_detail",
+        selected_ticker=selected_sell_ticker,
+        detail_row=row_sel,
+        horizon_days=horizon_days,
+        target_ret_pct=target_ret_pct,
+        show_portfolio_checkbox=False,
+    )
+
+
 # --- HEADER & SEZIONI ---
 st.title("Scanner Mercati — Analoghi Storici")
 
-tab_azioni, tab_etf, tab_fondi, tab_bond = st.tabs([
+tab_azioni, tab_etf, tab_fondi, tab_bond, tab_sell = st.tabs([
     "Azioni",
     "ETF",
     "Fondi",
     "Titoli di Stato",
+    "Sell / Portafoglio",
 ])
 
 with tab_azioni:
     render_asset_tab(
         section_key="azioni",
-        subtitle="Confronta la configurazione tecnica attuale delle azioni con i casi storici più simili.",
+        subtitle="Analisi kNN su azioni (FTSE MIB, NASDAQ 100, S&P 500 o liste personalizzate).",
         default_tickers=FTSE_MIB_TICKERS,
         default_horizon=15,
         default_target_ret=10.0,
@@ -839,10 +1061,10 @@ with tab_azioni:
 with tab_etf:
     render_asset_tab(
         section_key="etf",
-        subtitle="Analisi storica su ETF quotati con periodo (5–252 giorni) e soglia di rendimento regolabili.",
-        default_tickers=sorted(list(ETF_PRINCIPALI.keys())),
+        subtitle="Analisi kNN su ETF principali.",
+        default_tickers=sorted(list(ETF_PRINCIPALI)),
         default_horizon=20,
-        default_target_ret=4.0,
+        default_target_ret=5.0,
         default_period="5y",
         default_category="ETF",
         allow_market_baskets=False,
@@ -851,10 +1073,10 @@ with tab_etf:
 with tab_fondi:
     render_asset_tab(
         section_key="fondi",
-        subtitle="Analisi storica su fondi disponibili su Yahoo Finance con periodo e rendimento regolabili.",
-        default_tickers=sorted(list(FONDI_PREDEFINITI.keys())),
+        subtitle="Analisi kNN su fondi predefiniti.",
+        default_tickers=sorted(list(FONDI_PREDEFINITI)),
         default_horizon=30,
-        default_target_ret=3.0,
+        default_target_ret=5.0,
         default_period="5y",
         default_category="Fondi",
         allow_market_baskets=False,
@@ -863,11 +1085,14 @@ with tab_fondi:
 with tab_bond:
     render_asset_tab(
         section_key="bond",
-        subtitle="Analisi storica su ETF obbligazionari governativi / monetari con periodo e rendimento regolabili.",
-        default_tickers=sorted(list(TITOLI_STATO_ETF.keys())),
-        default_horizon=20,
-        default_target_ret=1.5,
+        subtitle="Analisi kNN su ETF obbligazionari / titoli di Stato.",
+        default_tickers=sorted(list(TITOLI_STATO_ETF)),
+        default_horizon=30,
+        default_target_ret=3.0,
         default_period="5y",
-        default_category="Titoli di Stato",
+        default_category="Titoli di Stato (ETF)",
         allow_market_baskets=False,
     )
+
+with tab_sell:
+    render_sell_portfolio_tab()
