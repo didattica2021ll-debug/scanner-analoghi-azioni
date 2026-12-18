@@ -36,6 +36,7 @@ PRICE_RANGE_MAP = {
     "6 mesi": "6mo",
     "1 anno": "1y",
     "2 anni": "2y",
+    "5 anni": "5y",
 }
 
 
@@ -657,7 +658,7 @@ def render_asset_tab(
 
         if not df_filtered.empty:
             st.markdown("### Dettaglio Titolo e Analoghi Storici")
-            sel_col, range_col = st.columns([2, 1.2])
+            sel_col, range_col = st.columns([2, 1.4])
             with sel_col:
                 selected_ticker = st.selectbox(
                     "Scegli uno strumento per ispezionare prezzo e episodi storici:",
@@ -667,7 +668,7 @@ def render_asset_tab(
             with range_col:
                 selected_range = st.radio(
                     "Orizzonte grafico prezzo",
-                    options=["6 mesi", "1 anno", "2 anni"],
+                    options=["6 mesi", "1 anno", "2 anni", "5 anni"],
                     horizontal=True,
                     key=f"{section_key}_price_range",
                 )
@@ -676,7 +677,7 @@ def render_asset_tab(
             analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
             ret_col = detail_row.get("ret_col_label", f"Rend. {h_active}gg (%)")
 
-            # --- GRAFICO PREZZO 6M / 1A / 2A (SOLO LINEA + FASCIA BOLLINGER + SMA 20 TRATTEGGIATA) ---
+            # --- GRAFICO PREZZO 6M / 1A / 2A / 5A (SOLO LINEA + FASCIA BOLLINGER + SMA 20 TRATTEGGIATA) ---
             show_boll = st.checkbox(
                 "Mostra Bande di Bollinger (SMA 20, ±2σ)",
                 value=False,
