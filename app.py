@@ -1,6 +1,7 @@
 import io
-import json
 import re
+import secrets
+import string
 from urllib.parse import quote
 
 import altair as alt
@@ -42,7 +43,132 @@ PRICE_RANGE_MAP = {
 }
 
 
-# --- GESTIONE PORTAFOGLIO (SESSIONE + QUERY PARAMS + EXPORT/IMPORT JSON) ---
+def parse_tickers(raw_text: str) -> list[str]:
+    tokens = re.split(r"[,;\s\n\r]+", str(raw_text or "").upper().strip())
+    seen = set()
+    clean = []
+    for tok in tokens:
+        if tok and tok not in seen:
+            seen.add(tok)
+            clean.append(tok)
+    return clean
+
+
+# --- SYNC CLOUD (GOOGLE APPS SCRIPT + ID PORTAFOGLIO) ---
+def _sync_url() -> str:
+    try:
+        return str(st.secrets.get("PORTFOLIO_SYNC_URL", "")).strip()
+    except Exception:
+        return ""
+
+
+def _sync_token() -> str:
+    try:
+        return str(st.secrets.get("PORTFOLIO_SYNC_TOKEN", "")).strip()
+    except Exception:
+        return ""
+
+
+def generate_portfolio_id(length: int = 10) -> str:
+    alphabet = string.ascii_uppercase + string.digits
+    code = "".join(secrets.choice(alphabet) for _ in range(length))
+    return f"PF-{code}"
+
+
+def normalize_portfolio_id(raw_id: str) -> str:
+    clean = re.sub(r"[^A-Z0-9_-]", "", str(raw_id or "").strip().upper())
+    return clean[:32]
+
+
+def load_portfolio_from_cloud(portfolio_id: str) -> tuple[bool, list[str], str]:
+    url = _sync_url()
+    pid = normalize_portfolio_id(portfolio_id)
+    if not url:
+        return False, [], "PORTFOLIO_SYNC_URL non configurato nei Secrets."
+    if not pid:
+        return False, [], "ID portafoglio mancante o non valido."
+    try:
+        resp = requests.get(
+            url,
+            params={"id": pid, "token": _sync_token()},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("ok"):
+            return False, [], str(data.get("error", "Errore lettura cloud."))
+        tickers = parse_tickers(" ".join(data.get("tickers", [])))
+        return True, tickers, str(data.get("updated_at", ""))
+    except Exception as exc:
+        return False, [], str(exc)
+
+
+def save_portfolio_to_cloud(portfolio_id: str, tickers: list[str]) -> tuple[bool, str]:
+    url = _sync_url()
+    pid = normalize_portfolio_id(portfolio_id)
+    if not url:
+        return False, "PORTFOLIO_SYNC_URL non configurato nei Secrets."
+    if not pid:
+        return False, "ID portafoglio mancante o non valido."
+    try:
+        resp = requests.post(
+            url,
+            json={
+                "id": pid,
+                "tickers": sorted({str(t).strip().upper() for t in tickers if str(t).strip()}),
+                "token": _sync_token(),
+            },
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("ok"):
+            return False, str(data.get("error", "Errore salvataggio cloud."))
+        return True, str(data.get("updated_at", ""))
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _sync_query_params(tickers: list[str] | None = None, portfolio_id: str | None = None) -> None:
+    clean_tickers = (
+        sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
+        if tickers is not None
+        else get_sell_watchlist()
+    )
+    pid = (
+        normalize_portfolio_id(portfolio_id)
+        if portfolio_id is not None
+        else normalize_portfolio_id(st.session_state.get("portfolio_id", ""))
+    )
+
+    if pid:
+        st.query_params["id"] = pid
+    else:
+        st.query_params.pop("id", None)
+
+    if clean_tickers:
+        st.query_params["sell"] = ",".join(clean_tickers)
+    else:
+        st.query_params.pop("sell", None)
+
+
+# --- GESTIONE PORTAFOGLIO (SESSIONE + ID CLOUD + QUERY PARAMS) ---
+def get_portfolio_id() -> str:
+    if "portfolio_id" not in st.session_state:
+        qp_id = normalize_portfolio_id(st.query_params.get("id", ""))
+        st.session_state["portfolio_id"] = qp_id
+    return normalize_portfolio_id(st.session_state.get("portfolio_id", ""))
+
+
+def set_portfolio_id(portfolio_id: str, sync_url: bool = True) -> str:
+    pid = normalize_portfolio_id(portfolio_id)
+    st.session_state["portfolio_id"] = pid
+    st.session_state["sell_id_input"] = pid
+    if sync_url:
+        _sync_query_params(portfolio_id=pid)
+    return pid
+
+
 def get_sell_watchlist() -> list[str]:
     if "sell_watchlist" not in st.session_state:
         qp = st.query_params.get("sell", "")
@@ -53,13 +179,11 @@ def get_sell_watchlist() -> list[str]:
     return clean
 
 
-def set_sell_watchlist(tickers: list[str]) -> None:
+def set_sell_watchlist(tickers: list[str], sync_url: bool = True) -> None:
     clean = sorted({str(t).strip().upper() for t in tickers if str(t).strip()})
     st.session_state["sell_watchlist"] = clean
-    if clean:
-        st.query_params["sell"] = ",".join(clean)
-    else:
-        st.query_params.pop("sell", None)
+    if sync_url:
+        _sync_query_params(tickers=clean)
 
 
 def clear_portfolio_checkbox_keys(ticker: str) -> None:
@@ -101,7 +225,26 @@ def _toggle_portfolio_ticker(ticker: str, cb_key: str) -> None:
         remove_from_sell_watchlist(ticker)
 
 
-get_sell_watchlist()
+# Bootstrap iniziale: ID da query param + autoload cloud una sola volta per ID
+_init_pid = get_portfolio_id()
+_init_list = get_sell_watchlist()
+
+if _init_pid and _sync_url() and st.session_state.get("_cloud_loaded_id") != _init_pid:
+    st.session_state["_cloud_loaded_id"] = _init_pid
+    ok_load, cloud_tickers, cloud_updated = load_portfolio_from_cloud(_init_pid)
+    if ok_load:
+        if cloud_tickers:
+            set_sell_watchlist(cloud_tickers, sync_url=False)
+            st.session_state["cloud_status_msg"] = (
+                f"Caricato ID {_init_pid} dal cloud ({len(cloud_tickers)} posizioni"
+                + (f", agg. {cloud_updated}" if cloud_updated else "")
+                + ")."
+            )
+        elif not _init_list:
+            st.session_state["cloud_status_msg"] = f"ID {_init_pid} collegato (nessuna posizione salvata)."
+        _sync_query_params(portfolio_id=_init_pid)
+    else:
+        st.session_state["cloud_error_msg"] = f"Autoload cloud fallito per {_init_pid}: {cloud_updated}"
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -322,17 +465,6 @@ def run_full_scan(
     return results
 
 
-def parse_tickers(raw_text: str) -> list[str]:
-    tokens = re.split(r"[,;\s\n\r]+", raw_text.upper().strip())
-    seen = set()
-    clean = []
-    for tok in tokens:
-        if tok and tok not in seen:
-            seen.add(tok)
-            clean.append(tok)
-    return clean
-
-
 def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     """Garantisce la presenza e la coerenza delle colonne attese in df_res."""
     out = df.copy()
@@ -445,7 +577,7 @@ def render_price_and_analogs_detail(
                 key=cb_key,
                 on_change=_toggle_portfolio_ticker,
                 args=(selected_ticker, cb_key),
-                help="Aggiorna il portafoglio nella sessione e nel parametro URL ?sell= finché non lo elimini.",
+                help="Aggiorna il portafoglio locale; ricorda di cliccare 'Salva su Cloud' in Sell per sincronizzarlo.",
             )
         with p_col2:
             st.caption(f"In portafoglio (Sell): {len(get_sell_watchlist())} titoli")
@@ -915,20 +1047,101 @@ def render_asset_tab(
 
 
 def render_sell_portfolio_tab():
-    """Scheda Sell / Portafoglio: monitoraggio rischio, eliminazione e portabilità JSON/URL."""
+    """Scheda Sell / Portafoglio: sync cloud via ID e monitoraggio rischio."""
     st.caption(
-        "La lista resta nella sessione attiva e nel parametro URL ?sell= (non c'è salvataggio automatico "
-        "in localStorage alla riapertura da URL pulito). Usa Esporta/Importa JSON o il link con ?sell= per riaprirla."
+        "Usa un ID portafoglio per sincronizzare la lista tra PC e telefono (anche per altri utenti, "
+        "senza condividere il file Google). Nessun login: non usare per dati sensibili."
     )
 
     watchlist = get_sell_watchlist()
+    current_pid = get_portfolio_id()
+
+    if "sell_id_input" not in st.session_state:
+        st.session_state["sell_id_input"] = current_pid
+
+    if st.session_state.get("cloud_status_msg"):
+        st.success(st.session_state.pop("cloud_status_msg"))
+    if st.session_state.get("cloud_error_msg"):
+        st.warning(st.session_state.pop("cloud_error_msg"))
 
     with st.container(border=True):
+        id_col, gen_col, load_col, save_col = st.columns([2.6, 1.1, 1.2, 1.2])
+        with id_col:
+            st.text_input(
+                "ID Portafoglio",
+                placeholder="Es. PF-A1B2C3D4E5",
+                key="sell_id_input",
+                help="Codice univoco salvato nel Foglio tramite Web App. Puoi aprirlo anche con ?id=CODICE.",
+            )
+        with gen_col:
+            st.write("")
+            if st.button("Genera ID", width="stretch", key="sell_gen_id_btn"):
+                new_id = generate_portfolio_id()
+                set_portfolio_id(new_id, sync_url=True)
+                st.session_state["_cloud_loaded_id"] = new_id
+                st.session_state["cloud_status_msg"] = (
+                    f"Nuovo ID generato: {new_id}. Clicca 'Salva su Cloud' per registrarlo."
+                )
+                st.rerun()
+        with load_col:
+            st.write("")
+            if st.button(
+                "Carica da Cloud",
+                width="stretch",
+                disabled=not _sync_url(),
+                key="sell_load_cloud_btn",
+            ):
+                pid_to_load = set_portfolio_id(st.session_state.get("sell_id_input", ""), sync_url=True)
+                if not pid_to_load:
+                    st.warning("Inserisci o genera un ID portafoglio valido.")
+                else:
+                    ok, cloud_tickers, updated_at = load_portfolio_from_cloud(pid_to_load)
+                    if ok:
+                        st.session_state["_cloud_loaded_id"] = pid_to_load
+                        set_sell_watchlist(cloud_tickers, sync_url=True)
+                        st.session_state["cloud_status_msg"] = (
+                            f"Caricato {pid_to_load} ({len(cloud_tickers)} posizioni"
+                            + (f", agg. {updated_at}" if updated_at else "")
+                            + ")."
+                        )
+                        st.rerun()
+                    else:
+                        st.error(f"Errore caricamento: {updated_at}")
+        with save_col:
+            st.write("")
+            if st.button(
+                "Salva su Cloud",
+                type="primary",
+                width="stretch",
+                disabled=not _sync_url(),
+                key="sell_save_cloud_btn",
+            ):
+                pid_to_save = set_portfolio_id(st.session_state.get("sell_id_input", ""), sync_url=True)
+                if not pid_to_save:
+                    st.warning("Inserisci o genera un ID portafoglio valido prima di salvare.")
+                else:
+                    ok, updated_at = save_portfolio_to_cloud(pid_to_save, watchlist)
+                    if ok:
+                        st.session_state["_cloud_loaded_id"] = pid_to_save
+                        st.session_state["cloud_status_msg"] = (
+                            f"Salvato {pid_to_save} ({len(watchlist)} posizioni"
+                            + (f", agg. {updated_at}" if updated_at else "")
+                            + ")."
+                        )
+                        st.rerun()
+                    else:
+                        st.error(f"Errore salvataggio: {updated_at}")
+
+        if not _sync_url():
+            st.caption(
+                "Sync cloud disattivato: imposta `PORTFOLIO_SYNC_URL` nei Secrets di Streamlit."
+            )
+
         c_paste, c_apply = st.columns([4, 1])
         with c_paste:
             paste_text = st.text_input(
-                "Aggiungi o sincronizza ticker (es. UCG.MI, ENI.MI, AAPL)",
-                placeholder="Lascia vuoto o incolla una lista separata da virgole...",
+                "Aggiungi ticker (es. UCG.MI, ENI.MI, AAPL)",
+                placeholder="Incolla uno o più ticker separati da virgole...",
                 key="sell_sync_input",
             )
         with c_apply:
@@ -936,48 +1149,24 @@ def render_sell_portfolio_tab():
             if st.button("Aggiungi", width="stretch", key="sell_sync_add_btn"):
                 added = parse_tickers(paste_text)
                 if added:
-                    set_sell_watchlist(watchlist + added)
+                    set_sell_watchlist(watchlist + added, sync_url=True)
                     st.rerun()
 
-        b1, b2, b3 = st.columns([1.2, 1.4, 1.4])
-        with b1:
-            st.caption(f"Posizioni salvate: **{len(watchlist)}**")
-        with b2:
-            st.download_button(
-                "Esporta JSON",
-                data=json.dumps(watchlist, indent=2),
-                file_name="portafoglio_sell.json",
-                mime="application/json",
-                width="stretch",
-                disabled=not watchlist,
-                key="sell_export_json",
-            )
-        with b3:
-            uploaded = st.file_uploader(
-                "Importa JSON",
-                type=["json"],
-                label_visibility="collapsed",
-                key="sell_import_json",
-            )
-            if uploaded is not None:
-                try:
-                    data = json.loads(uploaded.getvalue().decode("utf-8"))
-                    if isinstance(data, list):
-                        set_sell_watchlist(data)
-                        st.rerun()
-                    else:
-                        st.warning("Il JSON deve contenere una lista di ticker.")
-                except Exception:
-                    st.warning("File JSON non valido.")
+        st.caption(f"Posizioni salvate: **{len(watchlist)}**")
 
-        if watchlist:
-            query_snippet = f"?sell={quote(','.join(watchlist))}"
-            st.code(query_snippet, language="text")
+        active_pid = get_portfolio_id()
+        if active_pid or watchlist:
+            parts = []
+            if active_pid:
+                parts.append(f"id={quote(active_pid)}")
+            if watchlist:
+                parts.append(f"sell={quote(','.join(watchlist))}")
+            st.code("?" + "&".join(parts), language="text")
 
     if not watchlist:
         st.info(
             "Nessun titolo in portafoglio. Vai in una scheda **Buy**, apri **Dettaglio Titolo e Analoghi Storici** "
-            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker qui sopra."
+            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker o carica un ID dal cloud."
         )
         return
 
