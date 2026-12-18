@@ -28,10 +28,48 @@ st.set_page_config(
 
 FTSE_MIB_TICKERS = sorted(list(NOMI_FTSE_MIB.keys()))
 
-WATCHLIST_USA_BASE = [
-    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA",
-    "AMD", "AVGO", "NFLX", "CRM", "PLTR", "COIN", "UBER",
-]
+CAC40_BASE: dict[str, str] = {
+    "AC.PA": "Accor",
+    "ACA.PA": "Crédit Agricole",
+    "AI.PA": "Air Liquide",
+    "AIR.PA": "Airbus",
+    "ALO.PA": "Alstom",
+    "BN.PA": "Danone",
+    "BNP.PA": "BNP Paribas",
+    "CA.PA": "Carrefour",
+    "CAP.PA": "Capgemini",
+    "CS.PA": "AXA",
+    "DG.PA": "Vinci",
+    "DSY.PA": "Dassault Systèmes",
+    "EDEN.PA": "Edenred",
+    "EL.PA": "EssilorLuxottica",
+    "EN.PA": "Bouygues",
+    "ENGI.PA": "Engie",
+    "ERF.PA": "Eurofins Scientific",
+    "GLE.PA": "Société Générale",
+    "HO.PA": "Thales",
+    "KER.PA": "Kering",
+    "LR.PA": "Legrand",
+    "MC.PA": "LVMH",
+    "ML.PA": "Michelin",
+    "MT.AS": "ArcelorMittal",
+    "OR.PA": "L'Oréal",
+    "ORA.PA": "Orange",
+    "PUB.PA": "Publicis Groupe",
+    "RI.PA": "Pernod Ricard",
+    "RMS.PA": "Hermès",
+    "RNO.PA": "Renault",
+    "SAF.PA": "Safran",
+    "SAN.PA": "Sanofi",
+    "SGO.PA": "Saint-Gobain",
+    "STMPA.PA": "STMicroelectronics",
+    "SU.PA": "Schneider Electric",
+    "TTE.PA": "TotalEnergies",
+    "URW.AS": "Unibail-Rodamco-Westfield",
+    "VIE.PA": "Veolia",
+    "VIV.PA": "Vivendi",
+    "WLN.PA": "Worldline",
+}
 
 PRICE_RANGE_MAP = {
     "6 mesi": "6mo",
@@ -192,7 +230,11 @@ def set_sell_watchlist(tickers: list[str], sync_url: bool = True) -> None:
 def clear_portfolio_checkbox_keys(ticker: str) -> None:
     t = str(ticker).strip().upper()
     suffix = f"_in_portfolio_{t}"
-    keys_to_del = [k for k in st.session_state.keys() if str(k).endswith(suffix)]
+    keys_to_del = [
+        k
+        for k in st.session_state.keys()
+        if str(k).endswith(suffix) or str(k).endswith("_last_ticker")
+    ]
     for k in keys_to_del:
         del st.session_state[k]
 
@@ -279,15 +321,15 @@ def get_sp500_tickers() -> list[str]:
     mapping = get_sp500_names_and_tickers()
     if len(mapping) > 50:
         return sorted(list(mapping.keys()))
-    st.warning("S&P 500 da Wikipedia non disponibile; uso lista USA base.")
-    return WATCHLIST_USA_BASE
+    st.warning("S&P 500 da Wikipedia non disponibile; uso lista USA di fallback.")
+    return ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA"]
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def get_nasdaq100_names_and_tickers() -> dict[str, str]:
-    """Recupera ticker e nome esteso dei componenti NASDAQ 100 da Wikipedia."""
+def get_cac40_names_and_tickers() -> dict[str, str]:
+    """Recupera ticker e nome esteso dei componenti CAC 40 da Wikipedia, con fallback locale."""
     try:
-        url = "https://en.wikipedia.org/wiki/Nasdaq-100"
+        url = "https://en.wikipedia.org/wiki/CAC_40"
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         }
@@ -296,30 +338,29 @@ def get_nasdaq100_names_and_tickers() -> dict[str, str]:
         tables = pd.read_html(io.StringIO(resp.text))
         for tbl in tables:
             cols = [str(c).strip() for c in tbl.columns]
-            col_ticker = "Ticker" if "Ticker" in cols else ("Symbol" if "Symbol" in cols else None)
-            col_name = next((c for c in cols if c in ["Company", "Name", "Security"]), None)
+            col_ticker = next((c for c in cols if "Ticker" in c or "Symbol" in c), None)
+            col_name = next((c for c in cols if "Company" in c or "Name" in c), None)
             if col_ticker:
                 mapping: dict[str, str] = {}
                 for _, row in tbl.iterrows():
-                    sym = str(row.get(col_ticker, "")).replace(".", "-").strip().upper()
+                    raw_sym = str(row.get(col_ticker, "")).strip().upper()
+                    if not raw_sym or raw_sym == "NAN":
+                        continue
+                    sym = raw_sym if "." in raw_sym else f"{raw_sym}.PA"
                     comp = str(row.get(col_name, "")).strip() if col_name else sym
-                    if sym and sym != "NAN":
-                        mapping[sym] = comp if comp and comp != "NAN" else sym
+                    mapping[sym] = comp if comp and comp != "NAN" else sym
                 if len(mapping) >= 20:
                     return mapping
-        return {}
     except Exception:
-        return {}
+        pass
+    return dict(CAC40_BASE)
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def get_nasdaq100_tickers() -> list[str]:
-    """Recupera l'elenco aggiornato dei componenti NASDAQ 100 da Wikipedia."""
-    mapping = get_nasdaq100_names_and_tickers()
-    if len(mapping) >= 20:
-        return sorted(list(mapping.keys()))
-    st.warning("NASDAQ 100 da Wikipedia non disponibile; uso lista USA base.")
-    return WATCHLIST_USA_BASE
+def get_cac40_tickers() -> list[str]:
+    """Restituisce l'elenco dei ticker del CAC 40."""
+    mapping = get_cac40_names_and_tickers()
+    return sorted(list(mapping.keys())) if mapping else sorted(list(CAC40_BASE.keys()))
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -327,8 +368,9 @@ def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
     """Restituisce il nome esteso per ciascun ticker usando dizionari noti e fallback yfinance."""
     known_names: dict[str, str] = {}
     known_names.update(TUTTI_NOMI_NOTI)
+    known_names.update(CAC40_BASE)
+    known_names.update(get_cac40_names_and_tickers())
     known_names.update(get_sp500_names_and_tickers())
-    known_names.update(get_nasdaq100_names_and_tickers())
 
     resolved: dict[str, str] = {}
     missing: list[str] = []
@@ -354,7 +396,7 @@ def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
 def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> dict[str, str]:
     """Associa a ciascun ticker il mercato/paniere di riferimento in modo discreto."""
     sp500 = set(get_sp500_names_and_tickers().keys())
-    nasdaq100 = set(get_nasdaq100_names_and_tickers().keys())
+    cac40 = set(get_cac40_names_and_tickers().keys()) | set(CAC40_BASE.keys())
 
     market_map: dict[str, str] = {}
     for t in tickers_tuple:
@@ -363,8 +405,8 @@ def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> di
             market_map[t] = "ETF"
         elif tu.endswith(".MI") or tu in NOMI_FTSE_MIB:
             market_map[t] = "FTSE MIB"
-        elif tu in nasdaq100:
-            market_map[t] = "NASDAQ 100"
+        elif tu.endswith(".PA") or tu in cac40:
+            market_map[t] = "CAC 40"
         elif tu in sp500:
             market_map[t] = "S&P 500"
         elif "." not in tu:
@@ -735,11 +777,21 @@ def render_price_and_analogs_detail(
 
     with c2:
         if isinstance(analog_df, pd.DataFrame) and not analog_df.empty:
-            table_analog = (
-                analog_df.sort_values(ret_col, ascending=False)
-                if ret_col in analog_df.columns
-                else analog_df
-            )
+            table_analog = analog_df.copy()
+            if ret_col in table_analog.columns:
+                sort_num = pd.to_numeric(
+                    table_analog[ret_col]
+                    .astype(str)
+                    .str.replace("%", "", regex=False)
+                    .str.replace(",", ".", regex=False)
+                    .str.strip(),
+                    errors="coerce",
+                )
+                table_analog = (
+                    table_analog.assign(_sort_ret=sort_num)
+                    .sort_values("_sort_ret", ascending=False, na_position="last")
+                    .drop(columns=["_sort_ret"])
+                )
             analog_col_cfg = {}
             if ret_col in table_analog.columns:
                 analog_col_cfg[ret_col] = st.column_config.NumberColumn(
@@ -830,9 +882,8 @@ def render_asset_tab(
 
     OPZIONI_MERCATI = [
         "FTSE MIB Completo (40 titoli .MI)",
-        "NASDAQ 100 (USA)",
+        "CAC 40 Completo (40 titoli .PA)",
         "S&P 500 Completo (500 titoli USA)",
-        "Watchlist USA Rapida",
         "Personalizzata / Carica File",
     ]
 
@@ -846,7 +897,7 @@ def render_asset_tab(
                     options=OPZIONI_MERCATI,
                     default=["FTSE MIB Completo (40 titoli .MI)"],
                     key=f"{section_key}_markets",
-                    help="Puoi combinare più panieri (es. FTSE MIB + S&P 500) o caricare una lista personalizzata.",
+                    help="Puoi combinare più panieri (es. FTSE MIB + CAC 40 + S&P 500) o caricare una lista personalizzata.",
                 )
             else:
                 st.text_input(
@@ -862,7 +913,7 @@ def render_asset_tab(
                 "Periodo (giorni: 5–250)",
                 min_value=5,
                 max_value=250,
-                value=default_horizon,
+                value=max(5, min(250, round(default_horizon / 5) * 5)),
                 step=5,
                 key=f"{section_key}_horizon",
                 help="Orizzonte temporale futuro in sedute di borsa su cui vengono misurati i rendimenti degli analoghi.",
@@ -919,19 +970,17 @@ def render_asset_tab(
             for m in mercati_selezionati:
                 if m == "FTSE MIB Completo (40 titoli .MI)":
                     lista = FTSE_MIB_TICKERS
-                elif m == "NASDAQ 100 (USA)":
-                    lista = get_nasdaq100_tickers()
+                elif m == "CAC 40 Completo (40 titoli .PA)":
+                    lista = get_cac40_tickers()
                 elif m == "S&P 500 Completo (500 titoli USA)":
                     lista = get_sp500_tickers()
-                elif m == "Watchlist USA Rapida":
-                    lista = WATCHLIST_USA_BASE
                 else:
                     lista = uploaded_tickers
                 for t in lista:
                     if t not in seen_tickers:
                         seen_tickers.add(t)
                         combined_tickers.append(t)
-            base_list = combined_tickers if combined_tickers else ["ENI.MI", "UCG.MI", "AAPL", "NVDA"]
+            base_list = combined_tickers if combined_tickers else ["ENI.MI", "UCG.MI", "MC.PA", "AAPL"]
         else:
             base_list = list(default_tickers)
 
@@ -1034,7 +1083,7 @@ def render_asset_tab(
                     "Mercato",
                     options=mercati_disponibili,
                     key=merc_flt_key,
-                    help="Filtra per paniere o listino di provenienza (es. FTSE MIB, S&P 500).",
+                    help="Filtra per paniere o listino di provenienza (es. FTSE MIB, CAC 40, S&P 500).",
                 )
             with f_top2:
                 filtro_sintesi = st.multiselect(
@@ -1282,7 +1331,7 @@ def render_sell_portfolio_tab():
         c_paste, c_apply = st.columns([4, 1])
         with c_paste:
             paste_text = st.text_input(
-                "Aggiungi ticker (es. UCG.MI, ENI.MI, AAPL)",
+                "Aggiungi ticker (es. UCG.MI, ENI.MI, MC.PA, AAPL)",
                 placeholder="Incolla uno o più ticker separati da virgole...",
                 key="sell_sync_input",
             )
@@ -1331,7 +1380,7 @@ def render_sell_portfolio_tab():
 
     p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
     with p1:
-        horizon_days = st.slider("Orizzonte (giorni)", 5, 252, 15, step=1, key="sell_horizon")
+        horizon_days = st.slider("Orizzonte (giorni)", 5, 250, 15, step=5, key="sell_horizon")
     with p2:
         target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
     with p3:
@@ -1421,7 +1470,7 @@ tab_azioni, tab_etf, tab_sell = st.tabs([
 with tab_azioni:
     render_asset_tab(
         section_key="azioni",
-        subtitle="Analisi kNN su azioni (FTSE MIB, NASDAQ 100, S&P 500 o liste personalizzate).",
+        subtitle="Analisi kNN su azioni (FTSE MIB, CAC 40, S&P 500 o liste personalizzate).",
         default_tickers=FTSE_MIB_TICKERS,
         default_horizon=15,
         default_target_ret=10.0,
