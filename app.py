@@ -871,10 +871,10 @@ def render_asset_tab(
         with p_col3:
             target_ret_pct = st.slider(
                 "Rendimento atteso (+%)",
-                min_value=0.5,
+                min_value=1.0,
                 max_value=50.0,
                 value=float(default_target_ret),
-                step=0.5,
+                step=1.0,
                 key=f"{section_key}_target_ret",
                 help="Soglia minima di rendimento futuro per considerare 'centrato' il target in ciascun episodio storico.",
             )
