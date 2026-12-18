@@ -1071,7 +1071,13 @@ def render_sell_portfolio_tab():
     if st.session_state.get("cloud_error_msg"):
         st.warning(st.session_state.pop("cloud_error_msg"))
 
-    with st.container(border=True):
+    expander_label = (
+        f"ID Portafoglio: {current_pid} ({len(watchlist)} posizioni)"
+        if current_pid
+        else f"ID Portafoglio ({len(watchlist)} posizioni)"
+    )
+
+    with st.expander(expander_label, expanded=not bool(current_pid)):
         id_col, gen_col, load_col, save_col = st.columns([2.6, 1.1, 1.2, 1.2])
         with id_col:
             st.text_input(
