@@ -677,13 +677,7 @@ def render_asset_tab(
             analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
             ret_col = detail_row.get("ret_col_label", f"Rend. {h_active}gg (%)")
 
-            # --- GRAFICO PREZZO 6M / 1A / 2A / 5A (SOLO LINEA + FASCIA BOLLINGER + SMA 20 TRATTEGGIATA) ---
-            show_boll = st.checkbox(
-                "Mostra Bande di Bollinger (SMA 20, ±2σ)",
-                value=False,
-                key=f"{section_key}_show_boll",
-            )
-
+            # --- GRAFICO PREZZO 6M / 1A / 2A / 5A (SOLO LINEA) ---
             price_df = fetch_price_history(selected_ticker, PRICE_RANGE_MAP[selected_range])
             if not price_df.empty:
                 price_df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
@@ -703,69 +697,11 @@ def render_asset_tab(
                 line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
                 st.caption(f"{selected_ticker} — Andamento prezzo ({selected_range})")
 
-                if not show_boll:
-                    line_series = pd.DataFrame(
-                        {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
-                        index=price_df["Data"],
-                    )
-                    st.line_chart(line_series, height=280, color=[line_color], width="stretch")
-                else:
-                    mid = price_df["Close"].rolling(20).mean()
-                    std = price_df["Close"].rolling(20).std()
-                    boll_df = price_df.assign(
-                        BB_mid=mid,
-                        BB_upper=mid + 2.0 * std,
-                        BB_lower=mid - 2.0 * std,
-                    ).dropna(subset=["BB_mid", "BB_upper", "BB_lower"]).copy()
-
-                    if not boll_df.empty:
-                        boll_df["Data_str"] = boll_df["Data"].dt.strftime("%Y-%m-%d")
-                        y_min = min(float(boll_df["Close"].min()), float(boll_df["BB_lower"].min()))
-                        y_max = max(float(boll_df["Close"].max()), float(boll_df["BB_upper"].max()))
-                        y_scale = alt.Scale(domain=[y_min, y_max], nice=True)
-
-                        band_area = (
-                            alt.Chart(boll_df)
-                            .mark_area(color="#38bdf8", opacity=0.22)
-                            .encode(
-                                x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%d %b %y")),
-                                y=alt.Y("BB_lower:Q", title="Prezzo", scale=y_scale),
-                                y2="BB_upper:Q",
-                            )
-                        )
-                        sma_dashed = (
-                            alt.Chart(boll_df)
-                            .mark_line(color="#f8fafc", strokeWidth=2.0, strokeDash=[6, 4])
-                            .encode(
-                                x=alt.X("Data:T"),
-                                y=alt.Y("BB_mid:Q", scale=y_scale),
-                            )
-                        )
-                        close_line = (
-                            alt.Chart(boll_df)
-                            .mark_line(color=line_color, strokeWidth=2.5)
-                            .encode(
-                                x=alt.X("Data:T"),
-                                y=alt.Y("Close:Q", scale=y_scale),
-                                tooltip=[
-                                    alt.Tooltip("Data_str:N", title="Data"),
-                                    alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
-                                    alt.Tooltip("BB_mid:Q", title="SMA 20", format="%.2f"),
-                                    alt.Tooltip("BB_upper:Q", title="Banda sup.", format="%.2f"),
-                                    alt.Tooltip("BB_lower:Q", title="Banda inf.", format="%.2f"),
-                                ],
-                            )
-                        )
-                        st.altair_chart(
-                            (band_area + sma_dashed + close_line).properties(height=280),
-                            width="stretch",
-                        )
-                    else:
-                        line_series = pd.DataFrame(
-                            {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
-                            index=price_df["Data"],
-                        )
-                        st.line_chart(line_series, height=280, color=[line_color], width="stretch")
+                line_series = pd.DataFrame(
+                    {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
+                    index=price_df["Data"],
+                )
+                st.line_chart(line_series, height=280, color=[line_color], width="stretch")
             else:
                 st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
