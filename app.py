@@ -1228,6 +1228,16 @@ def render_asset_tab(
         st.info("Imposta i parametri qui sopra e clicca su **Avvia analisi**.")
 
 
+def _bias_label(row: pd.Series) -> str:
+    med = float(row.get("Rend. Mediano", 0.0))
+    p10 = float(row.get("Rischio P10", 0.0))
+    if med < -1.5 or p10 < -18.0:
+        return "Ribassista"
+    if med > 1.5 and p10 > -12.0:
+        return "Rialzista"
+    return "Neutro"
+
+
 def render_sell_portfolio_tab():
     """Scheda Sell / Portafoglio: sync cloud via ID e monitoraggio rischio."""
     st.caption(
@@ -1421,25 +1431,55 @@ def render_sell_portfolio_tab():
         return "Mantieni / Monitora"
 
     df_sell["Alert Uscita"] = [_exit_label(r) for _, r in df_sell.iterrows()]
+    df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
     df_sell = df_sell.sort_values(by=[med_col, p10_col], ascending=[True, True])
 
     cols_sell = [
         "Ticker",
         "Azienda",
         "Alert Uscita",
+        "Bias",
         "Prezzo",
         med_col,
         p10_col,
         "Dist. Media",
         "Sintesi",
     ]
+
     st.dataframe(
         df_sell[cols_sell],
         column_config={
+            "Alert Uscita": st.column_config.TextColumn(
+                "Alert Uscita",
+                help=(
+                    "Variabili possibili:\n"
+                    "• Valuta uscita / Stop: Rischio P10 < -18% oppure Rend. Mediano < -3%\n"
+                    "• Attenzione: Rischio P10 < -10% oppure Rend. Mediano < 0%\n"
+                    "• Mantieni / Monitora: fuori dalle soglie di allerta sopra"
+                ),
+            ),
+            "Bias": st.column_config.TextColumn(
+                "Bias",
+                help=(
+                    "Variabili possibili:\n"
+                    "• Rialzista: Rend. Mediano > +1.5% e Rischio P10 > -12%\n"
+                    "• Ribassista: Rend. Mediano < -1.5% oppure Rischio P10 < -18%\n"
+                    "• Neutro: casi intermedi"
+                ),
+            ),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
             p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
             "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
+            "Sintesi": st.column_config.TextColumn(
+                "Sintesi",
+                help=(
+                    "Variabili possibili:\n"
+                    "• Favorevole: Match Alta + Prob. Target >= 30% + P10 >= -15%\n"
+                    "• Cautela: Match Bassa, Prob. Target < 15% oppure P10 < -20%\n"
+                    "• Da valutare: configurazione intermedia"
+                ),
+            ),
         },
         width="stretch",
         hide_index=True,
