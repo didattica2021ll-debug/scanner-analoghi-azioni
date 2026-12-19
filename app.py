@@ -22,8 +22,22 @@ from scanner import (
 )
 
 st.set_page_config(
-    page_title="Scanner Mercati — Analoghi Storici",
+    page_title="Scanner Mercati",
     layout="wide",
+)
+
+st.markdown(
+    """
+    <style>
+    [data-testid="stExpander"] details summary {
+        font-weight: 600;
+    }
+    .stButton > button {
+        margin-top: 0.15rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 FTSE_MIB_TICKERS = sorted(list(NOMI_FTSE_MIB.keys()))
@@ -663,11 +677,29 @@ def render_price_and_analogs_detail(
         line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
         st.caption(f"{selected_ticker} — Andamento prezzo ({range_col})")
 
-        line_series = pd.DataFrame(
-            {"Prezzo": price_df["Close"].to_numpy(dtype=float)},
-            index=price_df["Data"],
+        p_chart_df = price_df[["Data", "Close"]].copy()
+        p_chart_df["Data"] = pd.to_datetime(p_chart_df["Data"])
+        y_min_p = float(p_chart_df["Close"].min()) * 0.98
+        y_max_p = float(p_chart_df["Close"].max()) * 1.02
+
+        price_line = (
+            alt.Chart(p_chart_df)
+            .mark_line(color=line_color, strokeWidth=2)
+            .encode(
+                x=alt.X("Data:T", title="Data"),
+                y=alt.Y("Close:Q", title="Prezzo", scale=alt.Scale(domain=[y_min_p, y_max_p])),
+                tooltip=[
+                    alt.Tooltip("Data:T", title="Data", format="%Y-%m-%d"),
+                    alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
+                ],
+            )
         )
-        st.line_chart(line_series, height=280, color=[line_color], width="stretch")
+        start_rule = (
+            alt.Chart(pd.DataFrame({"y": [start_p]}))
+            .mark_rule(strokeDash=[4, 4], color="#9ca3af")
+            .encode(y="y:Q")
+        )
+        st.altair_chart((price_line + start_rule).properties(height=280), width="stretch")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
@@ -1310,6 +1342,7 @@ def render_sell_portfolio_tab():
                     if ok:
                         st.session_state["sell_pending_pid"] = pid_to_load
                         st.session_state["_cloud_loaded_id"] = pid_to_load
+                        st.session_state["_cloud_saved_watchlist"] = list(cloud_tickers)
                         set_sell_watchlist(cloud_tickers, sync_url=True)
                         st.session_state["cloud_status_msg"] = (
                             f"Caricato {pid_to_load} ({len(cloud_tickers)} posizioni"
@@ -1337,6 +1370,7 @@ def render_sell_portfolio_tab():
                     if ok:
                         st.session_state["sell_pending_pid"] = pid_to_save
                         st.session_state["_cloud_loaded_id"] = pid_to_save
+                        st.session_state["_cloud_saved_watchlist"] = list(watchlist)
                         st.session_state["cloud_status_msg"] = (
                             f"Salvato {pid_to_save} ({len(watchlist)} posizioni"
                             + (f", agg. {updated_at}" if updated_at else "")
@@ -1366,7 +1400,14 @@ def render_sell_portfolio_tab():
                     set_sell_watchlist(watchlist + added, sync_url=True)
                     st.rerun()
 
-        st.caption(f"Posizioni salvate: **{len(watchlist)}**")
+        unsynced = (
+            bool(_sync_url())
+            and bool(active_pid)
+            and st.session_state.get("_cloud_loaded_id") == active_pid
+            and st.session_state.get("_cloud_saved_watchlist") != watchlist
+        )
+        sync_note = " · *Modifiche locali non ancora salvate sul cloud*" if unsynced else ""
+        st.caption(f"Posizioni salvate: **{len(watchlist)}**{sync_note}")
 
         active_pid = get_portfolio_id()
         if active_pid or watchlist:
@@ -1384,7 +1425,7 @@ def render_sell_portfolio_tab():
         )
         return
 
-    with st.expander(f"Gestisci posizioni ({len(watchlist)})", expanded=True):
+    with st.expander(f"Gestisci posizioni ({len(watchlist)})", expanded=not bool(current_pid)):
         for ticker in watchlist:
             row_l, row_r = st.columns([5, 1])
             row_l.write(f"**{ticker}**")
@@ -1401,16 +1442,15 @@ def render_sell_portfolio_tab():
                 clear_all_sell_watchlist()
                 st.rerun()
 
-    with st.expander("Parametri", expanded=False):
-        p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
-        with p1:
-            horizon_days = st.slider("Orizzonte (giorni)", 5, 250, 15, step=5, key="sell_horizon")
-        with p2:
-            target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
-        with p3:
-            period = st.selectbox("Storico", ["1y", "2y", "3y", "5y", "10y"], index=3, key="sell_period")
-        with p4:
-            k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
+    p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
+    with p1:
+        horizon_days = st.slider("Orizzonte (giorni)", 5, 250, 15, step=5, key="sell_horizon")
+    with p2:
+        target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
+    with p3:
+        period = st.selectbox("Storico", ["1y", "2y", "3y", "5y", "10y"], index=3, key="sell_period")
+    with p4:
+        k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
     raw_results = run_full_scan(
         tuple(watchlist),
@@ -1440,15 +1480,27 @@ def render_sell_portfolio_tab():
             return "Attenzione"
         return "Mantieni / Monitora"
 
+    alert_badge_map = {
+        "Valuta uscita / Stop": "🔴 Valuta uscita / Stop",
+        "Attenzione": "🟡 Attenzione",
+        "Mantieni / Monitora": "🟢 Mantieni / Monitora",
+    }
+    sintesi_badge_map = {
+        "Favorevole": "🟢 Favorevole",
+        "Da valutare": "🟡 Da valutare",
+        "Cautela": "🔴 Cautela",
+    }
     alert_order = {
         "Valuta uscita / Stop": 0,
         "Attenzione": 1,
         "Mantieni / Monitora": 2,
     }
 
-    df_sell["Alert Uscita"] = [_exit_label(r) for _, r in df_sell.iterrows()]
+    raw_alerts = [_exit_label(r) for _, r in df_sell.iterrows()]
+    df_sell["_alert_rank"] = pd.Series(raw_alerts, index=df_sell.index).map(alert_order).fillna(9)
+    df_sell["Alert Uscita"] = [alert_badge_map.get(a, a) for a in raw_alerts]
+    df_sell["Sintesi"] = [sintesi_badge_map.get(str(s), str(s)) for s in df_sell["Sintesi"]]
     df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
-    df_sell["_alert_rank"] = df_sell["Alert Uscita"].map(alert_order).fillna(9)
     df_sell = (
         df_sell.sort_values(
             by=["_alert_rank", p10_col, med_col],
