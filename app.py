@@ -94,6 +94,49 @@ PRICE_RANGE_MAP = {
     "5 anni": "5y",
 }
 
+FV_COLUMN_HELP: dict[str, tuple[str, str]] = {
+    "Ticker": (
+        "Ticker",
+        "Simbolo univoco del titolo sul mercato di quotazione (es. INTC, UCG.MI, MC.PA).",
+    ),
+    "Settore": (
+        "Settore",
+        "Comparto industriale o merceologico di appartenenza (es. Technology, Financial Services). Serve per calcolare le mediane di riferimento.",
+    ),
+    "Mercato": (
+        "Mercato",
+        "Listino o paniere di riferimento del titolo (es. FTSE MIB, CAC 40, S&P 500, ETF).",
+    ),
+    "Valutazione": (
+        "Valutazione",
+        "Giudizio sintetico basato su Scost. FV: Sottovalutata (≤ -15%), In linea (-15%..+15%), Sopravvalutata (≥ +15%), oppure N/D se mancano multipli.",
+    ),
+    "Fair Value": (
+        "Fair Value",
+        "Prezzo teorico stimato come mediana tra multipli normalizzati sul settore (P/E e P/B) e target di consenso (quando disponibile).",
+    ),
+    "Scost. FV (%)": (
+        "Scost. FV",
+        "Distanza percentuale del prezzo attuale rispetto al Fair Value: ((Prezzo / Fair Value) - 1) × 100. Valori negativi indicano potenziale sconto.",
+    ),
+    "P/E": (
+        "P/E",
+        "Price/Earnings (prezzo / utili): indica quanti anni di utili correnti (o stimati, se trailing non disponibile) corrispondono al prezzo attuale.",
+    ),
+    "P/E Settore": (
+        "P/E Sett.",
+        "Mediana del P/E calcolata sui titoli dello stesso settore presenti nell'analisi corrente, usata per neutralizzare le differenze settoriali.",
+    ),
+    "P/B": (
+        "P/B",
+        "Price/Book (prezzo / patrimonio netto contabile per azione): misura il multiplo sul valore contabile, utile soprattutto per banche e società patrimoniali.",
+    ),
+    "P/B Settore": (
+        "P/B Sett.",
+        "Mediana del P/B calcolata sui titoli dello stesso settore nell'analisi corrente.",
+    ),
+}
+
 
 def parse_tickers(raw_text: str) -> list[str]:
     tokens = re.split(r"[,;\s\n\r]+", str(raw_text or "").upper().strip())
@@ -780,21 +823,40 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _format_fv_value_for_help(col: str, val) -> str:
+    if pd.isna(val):
+        return "N/D"
+    if col in ("Fair Value", "P/E", "P/E Settore", "P/B", "P/B Settore"):
+        return f"{float(val):.2f}"
+    if col == "Scost. FV (%)":
+        return f"{float(val):+.2f}%"
+    return str(val)
+
+
 def render_valuation_box(
     section_key: str,
     selected_ticker: str,
     detail_row: pd.Series,
     context_df: pd.DataFrame | None = None,
 ):
-    """Mostra Fair Value stimato, confronto P/E e P/B rispetto al settore e tabella comparativa."""
+    """Mostra Fair Value stimato, confronto P/E e P/B, riga selezionata e ? cliccabili per colonna."""
     settore = str(detail_row.get("Settore", "N/D"))
     fv = detail_row.get("Fair Value", np.nan)
     scost = detail_row.get("Scost. FV (%)", np.nan)
-    val_label = str(detail_row.get("Valutazione", "N/D")).replace("🟢 ", "").replace("🟡 ", "").replace("🔴 ", "").replace("⚪ ", "")
+    val_label = (
+        str(detail_row.get("Valutazione", "N/D"))
+        .replace("🟢 ", "")
+        .replace("🟡 ", "")
+        .replace("🔴 ", "")
+        .replace("⚪ ", "")
+    )
     pe = detail_row.get("P/E", np.nan)
     pe_sec = detail_row.get("P/E Settore", np.nan)
     pb = detail_row.get("P/B", np.nan)
     pb_sec = detail_row.get("P/B Settore", np.nan)
+
+    help_state_key = f"{section_key}_fv_help_col"
+    active_help_col = st.session_state.get(help_state_key)
 
     with st.expander(f"Fair Value & Settore ({settore}) — {val_label}", expanded=True):
         v1, v2, v3, v4 = st.columns(4)
@@ -815,68 +877,80 @@ def render_valuation_box(
             f"Settore: {float(pb_sec):.2f}" if pd.notna(pb_sec) else None,
         )
 
-        if context_df is not None and not context_df.empty:
-            scope = st.radio(
-                "Confronto tabella valutazione",
-                options=["Stesso settore", "Tutti i titoli del paniere"],
-                horizontal=True,
-                key=f"{section_key}_fv_scope",
-            )
-            tbl = context_df.copy()
-            if scope == "Stesso settore" and "Settore" in tbl.columns:
-                same_sec = tbl[tbl["Settore"] == settore]
-                if not same_sec.empty:
-                    tbl = same_sec
-
-            tbl = tbl.copy()
-            tbl["_sel"] = tbl["Ticker"].astype(str) == selected_ticker
-            tbl = tbl.sort_values(by=["_sel", "Scost. FV (%)"], ascending=[False, True], na_position="last")
-
-            fv_cols = [
-                c
-                for c in [
-                    "Ticker",
-                    "Settore",
-                    "Mercato",
-                    "Valutazione",
-                    "Fair Value",
-                    "Scost. FV (%)",
-                    "P/E",
-                    "P/E Settore",
-                    "P/B",
-                    "P/B Settore",
-                ]
-                if c in tbl.columns
+        fv_cols = [
+            col
+            for col in [
+                "Ticker",
+                "Settore",
+                "Mercato",
+                "Valutazione",
+                "Fair Value",
+                "Scost. FV (%)",
+                "P/E",
+                "P/E Settore",
+                "P/B",
+                "P/B Settore",
             ]
-            tbl_show = tbl[fv_cols].copy()
-            if "Valutazione" in tbl_show.columns:
-                tbl_show["Valutazione"] = (
-                    tbl_show["Valutazione"]
-                    .astype(str)
-                    .str.replace("🟢 ", "", regex=False)
-                    .str.replace("🟡 ", "", regex=False)
-                    .str.replace("🔴 ", "", regex=False)
-                    .str.replace("⚪ ", "", regex=False)
-                )
+            if col in detail_row.index
+        ]
 
-            st.dataframe(
-                tbl_show,
-                column_config={
-                    "Ticker": st.column_config.TextColumn("Ticker", width="small"),
-                    "Settore": st.column_config.TextColumn("Settore", width="medium"),
-                    "Mercato": st.column_config.TextColumn("Mercato", width="small"),
-                    "Valutazione": st.column_config.TextColumn("Valutazione", width="small"),
-                    "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
-                    "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
-                    "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
-                    "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
-                    "P/B": st.column_config.NumberColumn("P/B", format="%.2f"),
-                    "P/B Settore": st.column_config.NumberColumn("P/B Sett.", format="%.2f"),
-                },
+        q_cols = st.columns(len(fv_cols))
+        for idx, col in enumerate(fv_cols):
+            label, _ = FV_COLUMN_HELP.get(col, (col, ""))
+            is_active = active_help_col == col
+            btn_label = f"? {label}" if not is_active else f"× {label}"
+            if q_cols[idx].button(
+                btn_label,
+                key=f"{section_key}_fv_q_{col}",
                 width="stretch",
-                hide_index=True,
-                height=240,
+                help=f"Clicca per leggere il significato di {label}",
+            ):
+                st.session_state[help_state_key] = None if is_active else col
+                st.rerun()
+
+        if active_help_col in FV_COLUMN_HELP:
+            col_title, col_desc = FV_COLUMN_HELP[active_help_col]
+            col_val = _format_fv_value_for_help(
+                active_help_col, detail_row.get(active_help_col, np.nan)
             )
+            info_l, info_r = st.columns([14, 1])
+            with info_l:
+                st.info(f"**{col_title}** (valore attuale: `{col_val}`) — {col_desc}")
+            with info_r:
+                if st.button("×", key=f"{section_key}_fv_q_close", width="stretch"):
+                    st.session_state[help_state_key] = None
+                    st.rerun()
+
+        row_dict = {col: detail_row.get(col, np.nan) for col in fv_cols}
+        tbl_show = pd.DataFrame([row_dict])
+        if "Valutazione" in tbl_show.columns:
+            tbl_show["Valutazione"] = (
+                tbl_show["Valutazione"]
+                .astype(str)
+                .str.replace("🟢 ", "", regex=False)
+                .str.replace("🟡 ", "", regex=False)
+                .str.replace("🔴 ", "", regex=False)
+                .str.replace("⚪ ", "", regex=False)
+            )
+
+        st.dataframe(
+            tbl_show,
+            column_config={
+                "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+                "Settore": st.column_config.TextColumn("Settore", width="medium"),
+                "Mercato": st.column_config.TextColumn("Mercato", width="small"),
+                "Valutazione": st.column_config.TextColumn("Valutazione", width="small"),
+                "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
+                "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
+                "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
+                "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
+                "P/B": st.column_config.NumberColumn("P/B", format="%.2f"),
+                "P/B Settore": st.column_config.NumberColumn("P/B Sett.", format="%.2f"),
+            },
+            width="stretch",
+            hide_index=True,
+            height=76,
+        )
 
         st.caption(
             "Stima euristica basata su multipli (P/E, P/B) confrontati con la mediana di settore "
