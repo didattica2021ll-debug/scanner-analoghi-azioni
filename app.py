@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import html
 import io
+import json
 import re
 import secrets
 import string
@@ -869,9 +870,15 @@ def render_fv_table_with_header_help(
 
     headers_html = []
     cells_html = []
+    specs_dict = {}
+
     for col, label, desc in active_cols:
         val_str = _format_fv_cell(col, detail_row.get(col, np.nan))
-        align = "right" if col in ("Fair Value", "Scost. FV (%)", "P/E", "P/E Settore", "P/B", "P/B Settore") else "left"
+        align = (
+            "right"
+            if col in ("Fair Value", "Scost. FV (%)", "P/E", "P/E Settore", "P/B", "P/B Settore")
+            else "left"
+        )
         headers_html.append(
             f'<th style="text-align:{align};">'
             f'<span class="th-wrap">'
@@ -882,14 +889,9 @@ def render_fv_table_with_header_help(
         cells_html.append(
             f'<td style="text-align:{align};">{html.escape(val_str)}</td>'
         )
+        specs_dict[col] = {"title": label, "val": val_str, "desc": desc}
 
-    specs_json_items = []
-    for col, label, desc in active_cols:
-        val_str = _format_fv_cell(col, detail_row.get(col, np.nan))
-        specs_json_items.append(
-            f'"{html.escape(col)}": {{"title": {repr(label)}, "val": {repr(val_str)}, "desc": {repr(desc)}}}'
-        )
-    specs_js = "{" + ", ".join(specs_json_items) + "}"
+    specs_js = json.dumps(specs_dict, ensure_ascii=False)
 
     widget_html = f"""
     <!DOCTYPE html>
@@ -898,7 +900,7 @@ def render_fv_table_with_header_help(
     <meta charset="utf-8">
     <style>
       * {{ box-sizing: border-box; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }}
-      body {{ margin: 0; padding: 0; background: transparent; color: #e2e8f0; }}
+      body {{ margin: 0; padding: 0 0 6px 0; background: transparent; color: #e2e8f0; }}
       .tbl-wrap {{
         width: 100%;
         overflow-x: auto;
@@ -949,36 +951,48 @@ def render_fv_table_with_header_help(
       }}
       .help-box {{
         margin-top: 8px;
-        padding: 10px 12px;
+        padding: 10px 14px;
         border-radius: 8px;
-        border: 1px solid rgba(59, 130, 246, 0.45);
-        background: rgba(30, 58, 138, 0.28);
-        color: #dbeafe;
+        border: 1px solid rgba(59, 130, 246, 0.55);
+        background: rgba(30, 58, 138, 0.35);
+        color: #e0f2fe;
         font-size: 13px;
         line-height: 1.45;
         display: none;
       }}
       .help-box.open {{ display: block; }}
-      .help-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }}
+      .help-top {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 4px;
+      }}
       .close-x {{
-        background: none; border: none; color: #93c5fd; font-size: 15px;
-        cursor: pointer; padding: 0 4px;
+        background: none;
+        border: none;
+        color: #93c5fd;
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        padding: 0 4px;
       }}
     </style>
     </head>
     <body>
-      <div class="tbl-wrap">
-        <table>
-          <thead><tr>{"".join(headers_html)}</tr></thead>
-          <tbody><tr>{"".join(cells_html)}</tr></tbody>
-        </table>
-      </div>
-      <div id="helpBox" class="help-box">
-        <div class="help-top">
-          <strong id="helpTitle"></strong>
-          <button type="button" id="closeHelp" class="close-x" title="Chiudi">×</button>
+      <div id="root">
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr>{"".join(headers_html)}</tr></thead>
+            <tbody><tr>{"".join(cells_html)}</tr></tbody>
+          </table>
         </div>
-        <div id="helpText"></div>
+        <div id="helpBox" class="help-box">
+          <div class="help-top">
+            <strong id="helpTitle"></strong>
+            <button type="button" id="closeHelp" class="close-x" title="Chiudi">×</button>
+          </div>
+          <div id="helpText"></div>
+        </div>
       </div>
       <script>
         const SPECS = {specs_js};
@@ -988,10 +1002,14 @@ def render_fv_table_with_header_help(
         const titleEl = document.getElementById("helpTitle");
         const textEl = document.getElementById("helpText");
         const closeBtn = document.getElementById("closeHelp");
+        const rootEl = document.getElementById("root");
 
         function syncHeight() {{
-          const h = document.documentElement.scrollHeight;
-          window.parent.postMessage({{ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h }}, "*");
+          const h = Math.max(92, rootEl.scrollHeight + 12);
+          window.parent.postMessage(
+            {{ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h }},
+            "*"
+          );
         }}
 
         function renderHelp(col) {{
@@ -1018,12 +1036,16 @@ def render_fv_table_with_header_help(
         }});
 
         closeBtn.addEventListener("click", () => renderHelp(null));
+        if (window.ResizeObserver) {{
+          new ResizeObserver(syncHeight).observe(rootEl);
+        }}
         window.addEventListener("load", syncHeight);
+        setTimeout(syncHeight, 100);
       </script>
     </body>
     </html>
     """
-    components.html(widget_html, height=92, scrolling=False)
+    components.html(widget_html, height=185, scrolling=False)
 
 
 def render_valuation_box(
