@@ -511,7 +511,6 @@ def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
     out["_EPS"] = eps_vals
     out["_BVPS"] = bvps_vals
 
-    # Mediana di settore calcolata sul campione disponibile
     pe_series = pd.to_numeric(out["P/E"], errors="coerce")
     pb_series = pd.to_numeric(out["P/B"], errors="coerce")
 
@@ -525,7 +524,7 @@ def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
     val_diffs_pct = []
     val_labels = []
 
-    for idx, row in out.iterrows():
+    for _, row in out.iterrows():
         price = _safe_pos_float(row.get("Prezzo"))
         pe = _safe_pos_float(row.get("P/E"))
         pb = _safe_pos_float(row.get("P/B"))
@@ -781,12 +780,17 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def render_valuation_box(detail_row: pd.Series):
-    """Mostra Fair Value stimato e confronto P/E e P/B rispetto al settore."""
-    settore = detail_row.get("Settore", "N/D")
+def render_valuation_box(
+    section_key: str,
+    selected_ticker: str,
+    detail_row: pd.Series,
+    context_df: pd.DataFrame | None = None,
+):
+    """Mostra Fair Value stimato, confronto P/E e P/B rispetto al settore e tabella comparativa."""
+    settore = str(detail_row.get("Settore", "N/D"))
     fv = detail_row.get("Fair Value", np.nan)
     scost = detail_row.get("Scost. FV (%)", np.nan)
-    val_label = detail_row.get("Valutazione", "N/D")
+    val_label = str(detail_row.get("Valutazione", "N/D")).replace("🟢 ", "").replace("🟡 ", "").replace("🔴 ", "").replace("⚪ ", "")
     pe = detail_row.get("P/E", np.nan)
     pe_sec = detail_row.get("P/E Settore", np.nan)
     pb = detail_row.get("P/B", np.nan)
@@ -794,7 +798,7 @@ def render_valuation_box(detail_row: pd.Series):
 
     with st.expander(f"Fair Value & Settore ({settore}) — {val_label}", expanded=True):
         v1, v2, v3, v4 = st.columns(4)
-        v1.metric("Valutazione", str(val_label))
+        v1.metric("Valutazione", val_label)
         v2.metric(
             "Fair Value stimato",
             f"{float(fv):.2f}" if pd.notna(fv) else "N/D",
@@ -810,6 +814,70 @@ def render_valuation_box(detail_row: pd.Series):
             f"{float(pb):.2f}" if pd.notna(pb) else "N/D",
             f"Settore: {float(pb_sec):.2f}" if pd.notna(pb_sec) else None,
         )
+
+        if context_df is not None and not context_df.empty:
+            scope = st.radio(
+                "Confronto tabella valutazione",
+                options=["Stesso settore", "Tutti i titoli del paniere"],
+                horizontal=True,
+                key=f"{section_key}_fv_scope",
+            )
+            tbl = context_df.copy()
+            if scope == "Stesso settore" and "Settore" in tbl.columns:
+                same_sec = tbl[tbl["Settore"] == settore]
+                if not same_sec.empty:
+                    tbl = same_sec
+
+            tbl = tbl.copy()
+            tbl["_sel"] = tbl["Ticker"].astype(str) == selected_ticker
+            tbl = tbl.sort_values(by=["_sel", "Scost. FV (%)"], ascending=[False, True], na_position="last")
+
+            fv_cols = [
+                c
+                for c in [
+                    "Ticker",
+                    "Settore",
+                    "Mercato",
+                    "Valutazione",
+                    "Fair Value",
+                    "Scost. FV (%)",
+                    "P/E",
+                    "P/E Settore",
+                    "P/B",
+                    "P/B Settore",
+                ]
+                if c in tbl.columns
+            ]
+            tbl_show = tbl[fv_cols].copy()
+            if "Valutazione" in tbl_show.columns:
+                tbl_show["Valutazione"] = (
+                    tbl_show["Valutazione"]
+                    .astype(str)
+                    .str.replace("🟢 ", "", regex=False)
+                    .str.replace("🟡 ", "", regex=False)
+                    .str.replace("🔴 ", "", regex=False)
+                    .str.replace("⚪ ", "", regex=False)
+                )
+
+            st.dataframe(
+                tbl_show,
+                column_config={
+                    "Ticker": st.column_config.TextColumn("Ticker", width="small"),
+                    "Settore": st.column_config.TextColumn("Settore", width="medium"),
+                    "Mercato": st.column_config.TextColumn("Mercato", width="small"),
+                    "Valutazione": st.column_config.TextColumn("Valutazione", width="small"),
+                    "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
+                    "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
+                    "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
+                    "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
+                    "P/B": st.column_config.NumberColumn("P/B", format="%.2f"),
+                    "P/B Settore": st.column_config.NumberColumn("P/B Sett.", format="%.2f"),
+                },
+                width="stretch",
+                hide_index=True,
+                height=240,
+            )
+
         st.caption(
             "Stima euristica basata su multipli (P/E, P/B) confrontati con la mediana di settore "
             "del paniere e target consenso (se disponibile). Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
@@ -823,6 +891,7 @@ def render_price_and_analogs_detail(
     horizon_days: int,
     target_ret_pct: float,
     show_portfolio_checkbox: bool = True,
+    context_df: pd.DataFrame | None = None,
 ):
     """Renderizza grafico prezzo, fair value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
@@ -859,7 +928,12 @@ def render_price_and_analogs_detail(
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
-    render_valuation_box(detail_row)
+    render_valuation_box(
+        section_key=section_key,
+        selected_ticker=selected_ticker,
+        detail_row=detail_row,
+        context_df=context_df,
+    )
 
     if show_portfolio_checkbox:
         sell_set = set(get_sell_watchlist())
@@ -1361,13 +1435,7 @@ def render_asset_tab(
         cols_display = [
             "Ticker",
             "Azienda",
-            "Settore",
             "Mercato",
-            "Valutazione",
-            "Fair Value",
-            "Scost. FV (%)",
-            "P/E",
-            "P/E Settore",
             "Sintesi",
             "Profilo Rischio",
             "Qualità Match",
@@ -1382,13 +1450,7 @@ def render_asset_tab(
         column_config = {
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
             "Azienda": st.column_config.TextColumn("Nome / Azienda", width="medium"),
-            "Settore": st.column_config.TextColumn("Settore", width="small"),
             "Mercato": st.column_config.TextColumn("Mercato", width="small"),
-            "Valutazione": st.column_config.TextColumn("Valutazione", width="small"),
-            "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
-            "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
-            "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
-            "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
             "Qualità Match": st.column_config.TextColumn("Match", width="small"),
@@ -1434,6 +1496,7 @@ def render_asset_tab(
                 horizon_days=h_active,
                 target_ret_pct=t_active,
                 show_portfolio_checkbox=True,
+                context_df=df_res,
             )
         else:
             st.info("Nessun risultato soddisfa i filtri attivi.")
@@ -1715,13 +1778,7 @@ def render_sell_portfolio_tab():
     cols_sell = [
         "Ticker",
         "Azienda",
-        "Settore",
         "Alert Uscita",
-        "Valutazione",
-        "Fair Value",
-        "Scost. FV (%)",
-        "P/E",
-        "P/E Settore",
         "Bias",
         "Prezzo",
         med_col,
@@ -1733,13 +1790,7 @@ def render_sell_portfolio_tab():
     sell_event = st.dataframe(
         df_sell[cols_sell],
         column_config={
-            "Settore": st.column_config.TextColumn("Settore"),
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
-            "Valutazione": st.column_config.TextColumn("Valutazione"),
-            "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
-            "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
-            "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
-            "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
             "Bias": st.column_config.TextColumn("Bias"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
@@ -1771,6 +1822,7 @@ def render_sell_portfolio_tab():
         horizon_days=horizon_days,
         target_ret_pct=target_ret_pct,
         show_portfolio_checkbox=False,
+        context_df=df_sell,
     )
 
 
