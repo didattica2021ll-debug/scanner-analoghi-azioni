@@ -1443,15 +1443,24 @@ def render_sell_portfolio_tab():
                 clear_all_sell_watchlist()
                 st.rerun()
 
-    p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
-    with p1:
-        horizon_days = st.slider("Orizzonte (giorni)", 5, 250, 15, step=5, key="sell_horizon")
-    with p2:
-        target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
-    with p3:
-        period = st.selectbox("Storico", ["1y", "2y", "3y", "5y", "10y"], index=3, key="sell_period")
-    with p4:
-        k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
+    h_cur = st.session_state.get("sell_horizon", 15)
+    t_cur = st.session_state.get("sell_target", 10.0)
+    p_cur = st.session_state.get("sell_period", "5y")
+    k_cur = st.session_state.get("sell_k", 30)
+
+    with st.expander(
+        f"Parametri ({h_cur}gg · soglia +{t_cur:.1f}% · {p_cur} · k={k_cur})",
+        expanded=False,
+    ):
+        p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
+        with p1:
+            horizon_days = st.slider("Orizzonte (giorni)", 5, 250, 15, step=5, key="sell_horizon")
+        with p2:
+            target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
+        with p3:
+            period = st.selectbox("Storico", ["1y", "2y", "3y", "5y", "10y"], index=3, key="sell_period")
+        with p4:
+            k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
     raw_results = run_full_scan(
         tuple(watchlist),
