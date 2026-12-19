@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import re
 import secrets
@@ -5,6 +6,7 @@ import string
 from urllib.parse import quote
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
@@ -431,6 +433,145 @@ def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> di
     return market_map
 
 
+def _safe_pos_float(val) -> float | None:
+    try:
+        x = float(val)
+        if np.isfinite(x) and x > 0:
+            return x
+    except Exception:
+        pass
+    return None
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
+    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
+    out: dict[str, dict] = {}
+
+    def _fetch_one(sym: str) -> tuple[str, dict]:
+        try:
+            info = yf.Ticker(sym).info or {}
+            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
+            pe = _safe_pos_float(info.get("trailingPE"))
+            fwd_pe = _safe_pos_float(info.get("forwardPE"))
+            pb = _safe_pos_float(info.get("priceToBook"))
+            target_mean = _safe_pos_float(info.get("targetMeanPrice"))
+            eps = _safe_pos_float(info.get("trailingEps"))
+            bvps = _safe_pos_float(info.get("bookValue"))
+            return sym, {
+                "Settore": sector if sector else "N/D",
+                "PE": pe if pe is not None else fwd_pe,
+                "PB": pb,
+                "TargetPrice": target_mean,
+                "EPS": eps,
+                "BVPS": bvps,
+            }
+        except Exception:
+            return sym, {
+                "Settore": "N/D",
+                "PE": None,
+                "PB": None,
+                "TargetPrice": None,
+                "EPS": None,
+                "BVPS": None,
+            }
+
+    max_workers = min(8, max(1, len(tickers)))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_fetch_one, t) for t in tickers]
+        for fut in as_completed(futures):
+            sym, payload = fut.result()
+            out[sym] = payload
+
+    return out
+
+
+def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
+    """Calcola Fair Value stimato confrontando multipli (P/E, P/B) con la mediana di settore + consensus."""
+    out = df_res.copy()
+    tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
+    snap = fetch_valuation_snapshot(tickers)
+
+    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals = [], [], [], [], [], []
+    for _, row in out.iterrows():
+        t = str(row["Ticker"]).upper()
+        info = snap.get(t, {})
+        sectors.append(info.get("Settore", "N/D"))
+        pe_vals.append(info.get("PE"))
+        pb_vals.append(info.get("PB"))
+        target_vals.append(info.get("TargetPrice"))
+        eps_vals.append(info.get("EPS"))
+        bvps_vals.append(info.get("BVPS"))
+
+    out["Settore"] = sectors
+    out["P/E"] = pe_vals
+    out["P/B"] = pb_vals
+    out["_TargetPrice"] = target_vals
+    out["_EPS"] = eps_vals
+    out["_BVPS"] = bvps_vals
+
+    # Mediana di settore calcolata sul campione disponibile
+    pe_series = pd.to_numeric(out["P/E"], errors="coerce")
+    pb_series = pd.to_numeric(out["P/B"], errors="coerce")
+
+    sector_pe_med = pe_series.groupby(out["Settore"]).transform("median")
+    sector_pb_med = pb_series.groupby(out["Settore"]).transform("median")
+
+    out["P/E Settore"] = sector_pe_med
+    out["P/B Settore"] = sector_pb_med
+
+    fair_values = []
+    val_diffs_pct = []
+    val_labels = []
+
+    for idx, row in out.iterrows():
+        price = _safe_pos_float(row.get("Prezzo"))
+        pe = _safe_pos_float(row.get("P/E"))
+        pb = _safe_pos_float(row.get("P/B"))
+        pe_sec = _safe_pos_float(row.get("P/E Settore"))
+        pb_sec = _safe_pos_float(row.get("P/B Settore"))
+        target_p = _safe_pos_float(row.get("_TargetPrice"))
+        eps = _safe_pos_float(row.get("_EPS"))
+        bvps = _safe_pos_float(row.get("_BVPS"))
+
+        estimates = []
+        if eps is not None and pe_sec is not None:
+            estimates.append(eps * pe_sec)
+        elif price is not None and pe is not None and pe_sec is not None:
+            estimates.append(price * (pe_sec / pe))
+
+        if bvps is not None and pb_sec is not None:
+            estimates.append(bvps * pb_sec)
+        elif price is not None and pb is not None and pb_sec is not None:
+            estimates.append(price * (pb_sec / pb))
+
+        if target_p is not None:
+            estimates.append(target_p)
+
+        if price is not None and estimates:
+            fv = float(np.median(estimates))
+            diff_pct = ((price / fv) - 1.0) * 100.0
+            if diff_pct <= -15.0:
+                label = "Sottovalutata"
+            elif diff_pct >= 15.0:
+                label = "Sopravvalutata"
+            else:
+                label = "In linea"
+            fair_values.append(round(fv, 2))
+            val_diffs_pct.append(round(diff_pct, 2))
+            val_labels.append(label)
+        else:
+            fair_values.append(np.nan)
+            val_diffs_pct.append(np.nan)
+            val_labels.append("N/D")
+
+    out["Fair Value"] = fair_values
+    out["Scost. FV (%)"] = val_diffs_pct
+    out["Valutazione"] = val_labels
+    return out.drop(columns=["_TargetPrice", "_EPS", "_BVPS"])
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
     """Scarica la serie storica dei prezzi di chiusura per il grafico di dettaglio."""
@@ -640,6 +781,41 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def render_valuation_box(detail_row: pd.Series):
+    """Mostra Fair Value stimato e confronto P/E e P/B rispetto al settore."""
+    settore = detail_row.get("Settore", "N/D")
+    fv = detail_row.get("Fair Value", np.nan)
+    scost = detail_row.get("Scost. FV (%)", np.nan)
+    val_label = detail_row.get("Valutazione", "N/D")
+    pe = detail_row.get("P/E", np.nan)
+    pe_sec = detail_row.get("P/E Settore", np.nan)
+    pb = detail_row.get("P/B", np.nan)
+    pb_sec = detail_row.get("P/B Settore", np.nan)
+
+    with st.expander(f"Fair Value & Settore ({settore}) — {val_label}", expanded=True):
+        v1, v2, v3, v4 = st.columns(4)
+        v1.metric("Valutazione", str(val_label))
+        v2.metric(
+            "Fair Value stimato",
+            f"{float(fv):.2f}" if pd.notna(fv) else "N/D",
+            f"{float(scost):+.2f}% vs prezzo" if pd.notna(scost) else None,
+        )
+        v3.metric(
+            "P/E vs Settore",
+            f"{float(pe):.2f}" if pd.notna(pe) else "N/D",
+            f"Settore: {float(pe_sec):.2f}" if pd.notna(pe_sec) else None,
+        )
+        v4.metric(
+            "P/B vs Settore",
+            f"{float(pb):.2f}" if pd.notna(pb) else "N/D",
+            f"Settore: {float(pb_sec):.2f}" if pd.notna(pb_sec) else None,
+        )
+        st.caption(
+            "Stima euristica basata su multipli (P/E, P/B) confrontati con la mediana di settore "
+            "del paniere e target consenso (se disponibile). Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
+        )
+
+
 def render_price_and_analogs_detail(
     section_key: str,
     selected_ticker: str,
@@ -648,7 +824,7 @@ def render_price_and_analogs_detail(
     target_ret_pct: float,
     show_portfolio_checkbox: bool = True,
 ):
-    """Renderizza grafico prezzo, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
+    """Renderizza grafico prezzo, fair value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
 
@@ -682,6 +858,8 @@ def render_price_and_analogs_detail(
         st.caption(f"Prezzo iniziale periodo: {start_p:.2f}")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
+
+    render_valuation_box(detail_row)
 
     if show_portfolio_checkbox:
         sell_set = set(get_sell_watchlist())
@@ -1049,6 +1227,8 @@ def render_asset_tab(
             return
 
         df_res = ensure_result_schema(pd.DataFrame(raw_results))
+        df_res = enrich_with_fair_value(df_res)
+
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
 
@@ -1089,10 +1269,11 @@ def render_asset_tab(
                 "spostare a destra **Rischio P10 minimo** esclude i ribassi storici più pesanti."
             )
 
-            f_top1, f_top2, f_top3, f_top4 = st.columns([1, 1, 1, 1])
+            f_top1, f_top2, f_top3, f_top4, f_top5 = st.columns([1, 1, 1, 1, 1])
             qualita_disponibili = ["Alta", "Media", "Bassa"]
             rischio_disponibili = ["Basso", "Medio", "Alto"]
             sintesi_disponibili = ["Favorevole", "Da valutare", "Cautela"]
+            val_disponibili = ["Sottovalutata", "In linea", "Sopravvalutata", "N/D"]
 
             with f_top1:
                 filtro_mercati = st.multiselect(
@@ -1107,10 +1288,6 @@ def render_asset_tab(
                     options=sintesi_disponibili,
                     default=sintesi_disponibili,
                     key=f"{section_key}_flt_sintesi",
-                    help=(
-                        "Favorevole: Match Alta + Prob. >= 30% + P10 >= -15%; "
-                        "Cautela: Match Bassa o Prob. < 15% o P10 < -20%; Da valutare: casi intermedi."
-                    ),
                 )
             with f_top3:
                 filtro_qualita = st.multiselect(
@@ -1118,7 +1295,6 @@ def render_asset_tab(
                     options=qualita_disponibili,
                     default=qualita_disponibili,
                     key=f"{section_key}_flt_qual",
-                    help="Alta: dist. <= 1.8, Media: <= 2.8, Bassa: > 2.8.",
                 )
             with f_top4:
                 filtro_rischio = st.multiselect(
@@ -1126,7 +1302,13 @@ def render_asset_tab(
                     options=rischio_disponibili,
                     default=rischio_disponibili,
                     key=f"{section_key}_flt_risk",
-                    help="Basso: P10 >= -8%, Medio: >= -18%, Alto: < -18%.",
+                )
+            with f_top5:
+                filtro_val = st.multiselect(
+                    "Valutazione FV",
+                    options=val_disponibili,
+                    default=val_disponibili,
+                    key=f"{section_key}_flt_val",
                 )
 
             f_bot1, f_bot2, f_bot3 = st.columns([1, 1, 1])
@@ -1135,21 +1317,18 @@ def render_asset_tab(
                     f"Prob. minima >= +{t_active:.1f}% (%)",
                     0, 90, 0, step=5,
                     key=f"{section_key}_min_prob",
-                    help="Più è alto, meno titoli passano.",
                 )
             with f_bot2:
                 max_dist = st.slider(
                     "Dist. Media massima",
                     0.5, 5.0, 3.0, step=0.1,
                     key=f"{section_key}_max_dist",
-                    help="Più è basso, più il match richiesto è fedele.",
                 )
             with f_bot3:
                 min_p10 = st.slider(
                     "Rischio P10 minimo (%)",
                     -50, 0, -40, step=2,
                     key=f"{section_key}_min_p10",
-                    help="Verso 0% esclude i ribassi storici più severi.",
                 )
 
         mask = (
@@ -1157,6 +1336,7 @@ def render_asset_tab(
             & df_res["Sintesi"].isin(filtro_sintesi)
             & df_res["Qualità Match"].isin(filtro_qualita)
             & df_res["Profilo Rischio"].isin(filtro_rischio)
+            & df_res["Valutazione"].isin(filtro_val)
             & (df_res[prob_col] >= min_prob)
             & (df_res["Dist. Media"] <= max_dist)
             & (df_res["Rischio P10"] >= min_p10)
@@ -1181,7 +1361,13 @@ def render_asset_tab(
         cols_display = [
             "Ticker",
             "Azienda",
+            "Settore",
             "Mercato",
+            "Valutazione",
+            "Fair Value",
+            "Scost. FV (%)",
+            "P/E",
+            "P/E Settore",
             "Sintesi",
             "Profilo Rischio",
             "Qualità Match",
@@ -1196,7 +1382,13 @@ def render_asset_tab(
         column_config = {
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
             "Azienda": st.column_config.TextColumn("Nome / Azienda", width="medium"),
+            "Settore": st.column_config.TextColumn("Settore", width="small"),
             "Mercato": st.column_config.TextColumn("Mercato", width="small"),
+            "Valutazione": st.column_config.TextColumn("Valutazione", width="small"),
+            "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
+            "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
+            "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
+            "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
             "Qualità Match": st.column_config.TextColumn("Match", width="small"),
@@ -1455,6 +1647,8 @@ def render_sell_portfolio_tab():
         return
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
+    df_sell = enrich_with_fair_value(df_sell)
+
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
     df_sell[med_col] = df_sell.get("Rend. Mediano", 0.0)
@@ -1479,6 +1673,12 @@ def render_sell_portfolio_tab():
         "Da valutare": "🟡 Da valutare",
         "Cautela": "🔴 Cautela",
     }
+    val_badge_map = {
+        "Sottovalutata": "🟢 Sottovalutata",
+        "In linea": "🟡 In linea",
+        "Sopravvalutata": "🔴 Sopravvalutata",
+        "N/D": "⚪ N/D",
+    }
     alert_order = {
         "Valuta uscita / Stop": 0,
         "Attenzione": 1,
@@ -1489,6 +1689,7 @@ def render_sell_portfolio_tab():
     df_sell["_alert_rank"] = pd.Series(raw_alerts, index=df_sell.index).map(alert_order).fillna(9)
     df_sell["Alert Uscita"] = [alert_badge_map.get(a, a) for a in raw_alerts]
     df_sell["Sintesi"] = [sintesi_badge_map.get(str(s), str(s)) for s in df_sell["Sintesi"]]
+    df_sell["Valutazione"] = [val_badge_map.get(str(v), str(v)) for v in df_sell["Valutazione"]]
     df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
     df_sell = (
         df_sell.sort_values(
@@ -1503,6 +1704,8 @@ def render_sell_portfolio_tab():
         st.markdown(
             "- **Alert Uscita**: *Valuta uscita / Stop* (P10 < -18% o Mediano < -3%) · "
             "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto)\n"
+            "- **Valutazione FV**: *Sottovalutata* (≤ -15% vs Fair Value) · *In linea* (-15%..+15%) · "
+            "*Sopravvalutata* (≥ +15%)\n"
             "- **Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · "
             "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\n"
             "- **Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
@@ -1512,7 +1715,13 @@ def render_sell_portfolio_tab():
     cols_sell = [
         "Ticker",
         "Azienda",
+        "Settore",
         "Alert Uscita",
+        "Valutazione",
+        "Fair Value",
+        "Scost. FV (%)",
+        "P/E",
+        "P/E Settore",
         "Bias",
         "Prezzo",
         med_col,
@@ -1524,7 +1733,13 @@ def render_sell_portfolio_tab():
     sell_event = st.dataframe(
         df_sell[cols_sell],
         column_config={
+            "Settore": st.column_config.TextColumn("Settore"),
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
+            "Valutazione": st.column_config.TextColumn("Valutazione"),
+            "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
+            "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
+            "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
+            "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
             "Bias": st.column_config.TextColumn("Bias"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
