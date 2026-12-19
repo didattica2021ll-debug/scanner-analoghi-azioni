@@ -675,41 +675,11 @@ def render_price_and_analogs_detail(
         pm3.metric(f"Minimo {range_col}", f"{min_p:.2f}")
         pm4.metric(f"Massimo {range_col}", f"{max_p:.2f}")
 
-        line_color = "#16a34a" if var_pct >= 0 else "#dc2626"
         st.caption(f"{selected_ticker} — Andamento prezzo ({range_col})")
 
-        p_chart_df = price_df[["Data", "Close"]].copy()
-        p_chart_df["Data"] = pd.to_datetime(p_chart_df["Data"]).dt.strftime("%Y-%m-%d")
-        y_min_p = float(p_chart_df["Close"].min()) * 0.98
-        y_max_p = float(p_chart_df["Close"].max()) * 1.02
-
-        price_line = (
-            alt.Chart(p_chart_df)
-            .mark_line(color=line_color, strokeWidth=2.5, clip=True)
-            .encode(
-                x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%Y-%m-%d")),
-                y=alt.Y(
-                    "Close:Q",
-                    title="Prezzo",
-                    scale=alt.Scale(domain=[y_min_p, y_max_p], nice=False),
-                ),
-                tooltip=[
-                    alt.Tooltip("Data:T", title="Data", format="%Y-%m-%d"),
-                    alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
-                ],
-            )
-        )
-        start_rule = (
-            alt.Chart(pd.DataFrame({"y": [start_p]}))
-            .mark_rule(strokeDash=[4, 4], color="#9ca3af")
-            .encode(y="y:Q")
-        )
-        price_chart = (
-            alt.layer(price_line, start_rule)
-            .resolve_scale(y="shared")
-            .properties(height=280)
-        )
-        st.altair_chart(price_chart, width="stretch")
+        s_line = price_df.set_index("Data")["Close"]
+        st.line_chart(s_line, height=280, width="stretch")
+        st.caption(f"Prezzo iniziale periodo: {start_p:.2f}")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
