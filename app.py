@@ -292,6 +292,7 @@ if _init_pid and _sync_url() and st.session_state.get("_cloud_loaded_id") != _in
     st.session_state["_cloud_loaded_id"] = _init_pid
     ok_load, cloud_tickers, cloud_updated = load_portfolio_from_cloud(_init_pid)
     if ok_load:
+        st.session_state["_cloud_saved_watchlist"] = list(cloud_tickers)
         if cloud_tickers:
             set_sell_watchlist(cloud_tickers, sync_url=False)
             st.session_state["cloud_status_msg"] = (
@@ -1247,7 +1248,7 @@ def render_asset_tab(
         if not df_filtered.empty:
             st.markdown("### Dettaglio Titolo e Analoghi Storici")
             sel_rows = event.selection.rows if event and event.selection else []
-            selected_idx = sel_rows[0] if sel_rows else 0
+            selected_idx = sel_rows[0] if sel_rows and sel_rows[0] < len(df_filtered) else 0
             detail_row = df_filtered.iloc[selected_idx]
             selected_ticker = str(detail_row["Ticker"])
             st.caption(
@@ -1400,6 +1401,7 @@ def render_sell_portfolio_tab():
                     set_sell_watchlist(watchlist + added, sync_url=True)
                     st.rerun()
 
+        active_pid = get_portfolio_id()
         unsynced = (
             bool(_sync_url())
             and bool(active_pid)
@@ -1409,7 +1411,6 @@ def render_sell_portfolio_tab():
         sync_note = " · *Modifiche locali non ancora salvate sul cloud*" if unsynced else ""
         st.caption(f"Posizioni salvate: **{len(watchlist)}**{sync_note}")
 
-        active_pid = get_portfolio_id()
         if active_pid or watchlist:
             parts = []
             if active_pid:
@@ -1552,7 +1553,7 @@ def render_sell_portfolio_tab():
 
     st.markdown("### Dettaglio Posizione in Portafoglio")
     sel_sell_rows = sell_event.selection.rows if sell_event and sell_event.selection else []
-    selected_sell_idx = sel_sell_rows[0] if sel_sell_rows else 0
+    selected_sell_idx = sel_sell_rows[0] if sel_sell_rows and sel_sell_rows[0] < len(df_sell) else 0
     row_sel = df_sell.iloc[selected_sell_idx]
     selected_sell_ticker = str(row_sel["Ticker"])
     st.caption(
