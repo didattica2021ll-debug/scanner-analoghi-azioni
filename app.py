@@ -679,16 +679,20 @@ def render_price_and_analogs_detail(
         st.caption(f"{selected_ticker} — Andamento prezzo ({range_col})")
 
         p_chart_df = price_df[["Data", "Close"]].copy()
-        p_chart_df["Data"] = pd.to_datetime(p_chart_df["Data"])
+        p_chart_df["Data"] = pd.to_datetime(p_chart_df["Data"]).dt.strftime("%Y-%m-%d")
         y_min_p = float(p_chart_df["Close"].min()) * 0.98
         y_max_p = float(p_chart_df["Close"].max()) * 1.02
 
         price_line = (
             alt.Chart(p_chart_df)
-            .mark_line(color=line_color, strokeWidth=2)
+            .mark_line(color=line_color, strokeWidth=2.5, clip=True)
             .encode(
-                x=alt.X("Data:T", title="Data"),
-                y=alt.Y("Close:Q", title="Prezzo", scale=alt.Scale(domain=[y_min_p, y_max_p])),
+                x=alt.X("Data:T", title="Data", axis=alt.Axis(format="%Y-%m-%d")),
+                y=alt.Y(
+                    "Close:Q",
+                    title="Prezzo",
+                    scale=alt.Scale(domain=[y_min_p, y_max_p], nice=False),
+                ),
                 tooltip=[
                     alt.Tooltip("Data:T", title="Data", format="%Y-%m-%d"),
                     alt.Tooltip("Close:Q", title="Prezzo", format="%.2f"),
@@ -700,7 +704,12 @@ def render_price_and_analogs_detail(
             .mark_rule(strokeDash=[4, 4], color="#9ca3af")
             .encode(y="y:Q")
         )
-        st.altair_chart((price_line + start_rule).properties(height=280), width="stretch")
+        price_chart = (
+            alt.layer(price_line, start_rule)
+            .resolve_scale(y="shared")
+            .properties(height=280)
+        )
+        st.altair_chart(price_chart, width="stretch")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
