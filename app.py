@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import html
 import io
 import re
 import secrets
@@ -10,6 +11,7 @@ import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 import yfinance as yf
 from scanner import (
     ETF_PRINCIPALI,
@@ -94,48 +96,58 @@ PRICE_RANGE_MAP = {
     "5 anni": "5y",
 }
 
-FV_COLUMN_HELP: dict[str, tuple[str, str]] = {
-    "Ticker": (
+FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
+    (
+        "Ticker",
         "Ticker",
         "Simbolo univoco del titolo sul mercato di quotazione (es. INTC, UCG.MI, MC.PA).",
     ),
-    "Settore": (
+    (
+        "Settore",
         "Settore",
         "Comparto industriale o merceologico di appartenenza (es. Technology, Financial Services). Serve per calcolare le mediane di riferimento.",
     ),
-    "Mercato": (
+    (
+        "Mercato",
         "Mercato",
         "Listino o paniere di riferimento del titolo (es. FTSE MIB, CAC 40, S&P 500, ETF).",
     ),
-    "Valutazione": (
+    (
+        "Valutazione",
         "Valutazione",
         "Giudizio sintetico basato su Scost. FV: Sottovalutata (≤ -15%), In linea (-15%..+15%), Sopravvalutata (≥ +15%), oppure N/D se mancano multipli.",
     ),
-    "Fair Value": (
+    (
+        "Fair Value",
         "Fair Value",
         "Prezzo teorico stimato come mediana tra multipli normalizzati sul settore (P/E e P/B) e target di consenso (quando disponibile).",
     ),
-    "Scost. FV (%)": (
+    (
+        "Scost. FV (%)",
         "Scost. FV",
         "Distanza percentuale del prezzo attuale rispetto al Fair Value: ((Prezzo / Fair Value) - 1) × 100. Valori negativi indicano potenziale sconto.",
     ),
-    "P/E": (
+    (
+        "P/E",
         "P/E",
         "Price/Earnings (prezzo / utili): indica quanti anni di utili correnti (o stimati, se trailing non disponibile) corrispondono al prezzo attuale.",
     ),
-    "P/E Settore": (
+    (
+        "P/E Settore",
         "P/E Sett.",
         "Mediana del P/E calcolata sui titoli dello stesso settore presenti nell'analisi corrente, usata per neutralizzare le differenze settoriali.",
     ),
-    "P/B": (
+    (
+        "P/B",
         "P/B",
         "Price/Book (prezzo / patrimonio netto contabile per azione): misura il multiplo sul valore contabile, utile soprattutto per banche e società patrimoniali.",
     ),
-    "P/B Settore": (
+    (
+        "P/B Settore",
         "P/B Sett.",
         "Mediana del P/B calcolata sui titoli dello stesso settore nell'analisi corrente.",
     ),
-}
+]
 
 
 def parse_tickers(raw_text: str) -> list[str]:
@@ -823,14 +835,195 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _format_fv_value_for_help(col: str, val) -> str:
+def _format_fv_cell(col: str, val) -> str:
     if pd.isna(val):
         return "N/D"
     if col in ("Fair Value", "P/E", "P/E Settore", "P/B", "P/B Settore"):
         return f"{float(val):.2f}"
     if col == "Scost. FV (%)":
         return f"{float(val):+.2f}%"
+    if col == "Valutazione":
+        return (
+            str(val)
+            .replace("🟢 ", "")
+            .replace("🟡 ", "")
+            .replace("🔴 ", "")
+            .replace("⚪ ", "")
+        )
     return str(val)
+
+
+def render_fv_table_with_header_help(
+    section_key: str,
+    selected_ticker: str,
+    detail_row: pd.Series,
+):
+    """Tabella singola riga con icona circolare '?' cliccabile dentro l'intestazione di ogni colonna."""
+    active_cols = [
+        (col, label, desc)
+        for col, label, desc in FV_COLUMN_SPECS
+        if col in detail_row.index
+    ]
+    if not active_cols:
+        return
+
+    headers_html = []
+    cells_html = []
+    for col, label, desc in active_cols:
+        val_str = _format_fv_cell(col, detail_row.get(col, np.nan))
+        align = "right" if col in ("Fair Value", "Scost. FV (%)", "P/E", "P/E Settore", "P/B", "P/B Settore") else "left"
+        headers_html.append(
+            f'<th style="text-align:{align};">'
+            f'<span class="th-wrap">'
+            f'<span>{html.escape(label)}</span>'
+            f'<button type="button" class="q-btn" data-col="{html.escape(col)}" title="Clicca per spiegazione">?</button>'
+            f'</span></th>'
+        )
+        cells_html.append(
+            f'<td style="text-align:{align};">{html.escape(val_str)}</td>'
+        )
+
+    specs_json_items = []
+    for col, label, desc in active_cols:
+        val_str = _format_fv_cell(col, detail_row.get(col, np.nan))
+        specs_json_items.append(
+            f'"{html.escape(col)}": {{"title": {repr(label)}, "val": {repr(val_str)}, "desc": {repr(desc)}}}'
+        )
+    specs_js = "{" + ", ".join(specs_json_items) + "}"
+
+    widget_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+      * {{ box-sizing: border-box; font-family: "Source Sans Pro", -apple-system, BlinkMacSystemFont, sans-serif; }}
+      body {{ margin: 0; padding: 0; background: transparent; color: #e2e8f0; }}
+      .tbl-wrap {{
+        width: 100%;
+        overflow-x: auto;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 8px;
+        background: rgba(15, 23, 42, 0.55);
+      }}
+      table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+      thead th {{
+        padding: 9px 10px;
+        font-weight: 600;
+        color: #cbd5e1;
+        background: rgba(30, 41, 59, 0.72);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+        white-space: nowrap;
+      }}
+      .th-wrap {{
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }}
+      .q-btn {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.65);
+        background: transparent;
+        color: #cbd5e1;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: pointer;
+        padding: 0;
+        transition: all 0.15s ease;
+      }}
+      .q-btn:hover, .q-btn.active {{
+        background: #3b82f6;
+        border-color: #3b82f6;
+        color: #ffffff;
+      }}
+      tbody td {{
+        padding: 10px 10px;
+        color: #f8fafc;
+        white-space: nowrap;
+      }}
+      .help-box {{
+        margin-top: 8px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid rgba(59, 130, 246, 0.45);
+        background: rgba(30, 58, 138, 0.28);
+        color: #dbeafe;
+        font-size: 13px;
+        line-height: 1.45;
+        display: none;
+      }}
+      .help-box.open {{ display: block; }}
+      .help-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }}
+      .close-x {{
+        background: none; border: none; color: #93c5fd; font-size: 15px;
+        cursor: pointer; padding: 0 4px;
+      }}
+    </style>
+    </head>
+    <body>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr>{"".join(headers_html)}</tr></thead>
+          <tbody><tr>{"".join(cells_html)}</tr></tbody>
+        </table>
+      </div>
+      <div id="helpBox" class="help-box">
+        <div class="help-top">
+          <strong id="helpTitle"></strong>
+          <button type="button" id="closeHelp" class="close-x" title="Chiudi">×</button>
+        </div>
+        <div id="helpText"></div>
+      </div>
+      <script>
+        const SPECS = {specs_js};
+        let activeCol = null;
+        const buttons = Array.from(document.querySelectorAll(".q-btn"));
+        const box = document.getElementById("helpBox");
+        const titleEl = document.getElementById("helpTitle");
+        const textEl = document.getElementById("helpText");
+        const closeBtn = document.getElementById("closeHelp");
+
+        function syncHeight() {{
+          const h = document.documentElement.scrollHeight;
+          window.parent.postMessage({{ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h }}, "*");
+        }}
+
+        function renderHelp(col) {{
+          buttons.forEach(b => b.classList.toggle("active", b.dataset.col === col));
+          if (!col || !SPECS[col]) {{
+            box.classList.remove("open");
+            activeCol = null;
+            syncHeight();
+            return;
+          }}
+          const s = SPECS[col];
+          titleEl.textContent = s.title + " (" + s.val + ")";
+          textEl.textContent = s.desc;
+          box.classList.add("open");
+          activeCol = col;
+          syncHeight();
+        }}
+
+        buttons.forEach(btn => {{
+          btn.addEventListener("click", () => {{
+            const col = btn.dataset.col;
+            renderHelp(activeCol === col ? null : col);
+          }});
+        }});
+
+        closeBtn.addEventListener("click", () => renderHelp(null));
+        window.addEventListener("load", syncHeight);
+      </script>
+    </body>
+    </html>
+    """
+    components.html(widget_html, height=92, scrolling=False)
 
 
 def render_valuation_box(
@@ -839,24 +1032,15 @@ def render_valuation_box(
     detail_row: pd.Series,
     context_df: pd.DataFrame | None = None,
 ):
-    """Mostra Fair Value stimato, confronto P/E e P/B, riga selezionata e ? cliccabili per colonna."""
+    """Mostra Fair Value stimato, confronto P/E e P/B e tabella singola riga con '?' nell'header."""
     settore = str(detail_row.get("Settore", "N/D"))
     fv = detail_row.get("Fair Value", np.nan)
     scost = detail_row.get("Scost. FV (%)", np.nan)
-    val_label = (
-        str(detail_row.get("Valutazione", "N/D"))
-        .replace("🟢 ", "")
-        .replace("🟡 ", "")
-        .replace("🔴 ", "")
-        .replace("⚪ ", "")
-    )
+    val_label = _format_fv_cell("Valutazione", detail_row.get("Valutazione", "N/D"))
     pe = detail_row.get("P/E", np.nan)
     pe_sec = detail_row.get("P/E Settore", np.nan)
     pb = detail_row.get("P/B", np.nan)
     pb_sec = detail_row.get("P/B Settore", np.nan)
-
-    help_state_key = f"{section_key}_fv_help_col"
-    active_help_col = st.session_state.get(help_state_key)
 
     with st.expander(f"Fair Value & Settore ({settore}) — {val_label}", expanded=True):
         v1, v2, v3, v4 = st.columns(4)
@@ -877,79 +1061,10 @@ def render_valuation_box(
             f"Settore: {float(pb_sec):.2f}" if pd.notna(pb_sec) else None,
         )
 
-        fv_cols = [
-            col
-            for col in [
-                "Ticker",
-                "Settore",
-                "Mercato",
-                "Valutazione",
-                "Fair Value",
-                "Scost. FV (%)",
-                "P/E",
-                "P/E Settore",
-                "P/B",
-                "P/B Settore",
-            ]
-            if col in detail_row.index
-        ]
-
-        q_cols = st.columns(len(fv_cols))
-        for idx, col in enumerate(fv_cols):
-            label, _ = FV_COLUMN_HELP.get(col, (col, ""))
-            is_active = active_help_col == col
-            btn_label = f"? {label}" if not is_active else f"× {label}"
-            if q_cols[idx].button(
-                btn_label,
-                key=f"{section_key}_fv_q_{col}",
-                width="stretch",
-                help=f"Clicca per leggere il significato di {label}",
-            ):
-                st.session_state[help_state_key] = None if is_active else col
-                st.rerun()
-
-        if active_help_col in FV_COLUMN_HELP:
-            col_title, col_desc = FV_COLUMN_HELP[active_help_col]
-            col_val = _format_fv_value_for_help(
-                active_help_col, detail_row.get(active_help_col, np.nan)
-            )
-            info_l, info_r = st.columns([14, 1])
-            with info_l:
-                st.info(f"**{col_title}** (valore attuale: `{col_val}`) — {col_desc}")
-            with info_r:
-                if st.button("×", key=f"{section_key}_fv_q_close", width="stretch"):
-                    st.session_state[help_state_key] = None
-                    st.rerun()
-
-        row_dict = {col: detail_row.get(col, np.nan) for col in fv_cols}
-        tbl_show = pd.DataFrame([row_dict])
-        if "Valutazione" in tbl_show.columns:
-            tbl_show["Valutazione"] = (
-                tbl_show["Valutazione"]
-                .astype(str)
-                .str.replace("🟢 ", "", regex=False)
-                .str.replace("🟡 ", "", regex=False)
-                .str.replace("🔴 ", "", regex=False)
-                .str.replace("⚪ ", "", regex=False)
-            )
-
-        st.dataframe(
-            tbl_show,
-            column_config={
-                "Ticker": st.column_config.TextColumn("Ticker", width="small"),
-                "Settore": st.column_config.TextColumn("Settore", width="medium"),
-                "Mercato": st.column_config.TextColumn("Mercato", width="small"),
-                "Valutazione": st.column_config.TextColumn("Valutazione", width="small"),
-                "Fair Value": st.column_config.NumberColumn("Fair Value", format="%.2f"),
-                "Scost. FV (%)": st.column_config.NumberColumn("Scost. FV", format="%+.2f%%"),
-                "P/E": st.column_config.NumberColumn("P/E", format="%.2f"),
-                "P/E Settore": st.column_config.NumberColumn("P/E Sett.", format="%.2f"),
-                "P/B": st.column_config.NumberColumn("P/B", format="%.2f"),
-                "P/B Settore": st.column_config.NumberColumn("P/B Sett.", format="%.2f"),
-            },
-            width="stretch",
-            hide_index=True,
-            height=76,
+        render_fv_table_with_header_help(
+            section_key=section_key,
+            selected_ticker=selected_ticker,
+            detail_row=detail_row,
         )
 
         st.caption(
