@@ -136,7 +136,7 @@ FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
     (
         "P/E Settore",
         "P/E Sett.",
-        "Mediana del P/E calcolata sui titoli dello stesso settore presenti nell'analisi corrente, usata per neutralizzare le differenze settoriali.",
+        "Mediana del P/E calcolata sull'indice di appartenenza (FTSE MIB, CAC 40, S&P 500 quando attivo).",
     ),
     (
         "P/B",
@@ -146,7 +146,7 @@ FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
     (
         "P/B Settore",
         "P/B Sett.",
-        "Mediana del P/B calcolata sui titoli dello stesso settore nell'analisi corrente.",
+        "Mediana del P/B calcolata sull'indice di appartenenza (FTSE MIB, CAC 40, S&P 500 quando attivo).",
     ),
 ]
 
@@ -162,7 +162,7 @@ def parse_tickers(raw_text: str) -> list[str]:
     return clean
 
 
-# --- SYNC CLOUD (GOOGLE APPS SCRIPT + ID PORTAFOGLIO) ---
+# --- SYNC CLOUD (GOOGLE APPS SCRIPT + NOME/ID PORTAFOGLIO) ---
 def _sync_url() -> str:
     try:
         return str(st.secrets.get("PORTFOLIO_SYNC_URL", "")).strip()
@@ -194,7 +194,7 @@ def load_portfolio_from_cloud(portfolio_id: str) -> tuple[bool, list[str], str]:
     if not url:
         return False, [], "PORTFOLIO_SYNC_URL non configurato nei Secrets."
     if not pid:
-        return False, [], "ID portafoglio mancante o non valido."
+        return False, [], "Nome portafoglio mancante o non valido."
     try:
         resp = requests.get(
             url,
@@ -217,7 +217,7 @@ def save_portfolio_to_cloud(portfolio_id: str, tickers: list[str]) -> tuple[bool
     if not url:
         return False, "PORTFOLIO_SYNC_URL non configurato nei Secrets."
     if not pid:
-        return False, "ID portafoglio mancante o non valido."
+        return False, "Nome portafoglio mancante o non valido."
     try:
         resp = requests.post(
             url,
@@ -260,7 +260,7 @@ def _sync_query_params(tickers: list[str] | None = None, portfolio_id: str | Non
         st.query_params.pop("sell", None)
 
 
-# --- GESTIONE PORTAFOGLIO (SESSIONE + ID CLOUD + QUERY PARAMS) ---
+# --- GESTIONE PORTAFOGLIO (SESSIONE + NOME CLOUD + QUERY PARAMS) ---
 def get_portfolio_id() -> str:
     if "portfolio_id" not in st.session_state:
         qp_id = normalize_portfolio_id(st.query_params.get("id", ""))
@@ -342,7 +342,7 @@ def _toggle_portfolio_ticker(ticker: str, cb_key: str) -> None:
         remove_from_sell_watchlist(ticker)
 
 
-# Bootstrap iniziale: ID da query param + autoload cloud una sola volta per ID
+# Bootstrap iniziale: nome/ID da query param + autoload cloud una sola volta per ID
 _init_pid = get_portfolio_id()
 _init_list = get_sell_watchlist()
 
@@ -354,12 +354,12 @@ if _init_pid and _sync_url() and st.session_state.get("_cloud_loaded_id") != _in
         if cloud_tickers:
             set_sell_watchlist(cloud_tickers, sync_url=False)
             st.session_state["cloud_status_msg"] = (
-                f"Caricato ID {_init_pid} dal cloud ({len(cloud_tickers)} posizioni"
+                f"Caricato {_init_pid} dal cloud ({len(cloud_tickers)} posizioni"
                 + (f", agg. {cloud_updated}" if cloud_updated else "")
                 + ")."
             )
         elif not _init_list:
-            st.session_state["cloud_status_msg"] = f"ID {_init_pid} collegato (nessuna posizione salvata)."
+            st.session_state["cloud_status_msg"] = f"{_init_pid} collegato (nessuna posizione salvata)."
         _sync_query_params(portfolio_id=_init_pid)
     else:
         st.session_state["cloud_error_msg"] = f"Autoload cloud fallito per {_init_pid}: {cloud_updated}"
@@ -508,6 +508,7 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
     def _fetch_one(sym: str) -> tuple[str, dict]:
         try:
             info = yf.Ticker(sym).info or {}
+            quote_type = str(info.get("quoteType") or "").strip().upper()
             sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
             pe = _safe_pos_float(info.get("trailingPE"))
             fwd_pe = _safe_pos_float(info.get("forwardPE"))
@@ -516,6 +517,7 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
             eps = _safe_pos_float(info.get("trailingEps"))
             bvps = _safe_pos_float(info.get("bookValue"))
             return sym, {
+                "QuoteType": quote_type,
                 "Settore": sector if sector else "N/D",
                 "PE": pe if pe is not None else fwd_pe,
                 "PB": pb,
@@ -525,6 +527,7 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
             }
         except Exception:
             return sym, {
+                "QuoteType": "",
                 "Settore": "N/D",
                 "PE": None,
                 "PB": None,
@@ -543,16 +546,56 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
     return out
 
 
-def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
-    """Calcola Fair Value stimato confrontando multipli (P/E, P/B) con la mediana di settore + consensus."""
+def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
+    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 24h via snapshot)."""
+    snap = fetch_valuation_snapshot(index_tickers)
+    rows = []
+    for sym, info in snap.items():
+        if str(info.get("QuoteType", "")).upper() == "ETF":
+            continue
+        rows.append({
+            "Settore": info.get("Settore", "N/D"),
+            "PE": info.get("PE"),
+            "PB": info.get("PB"),
+        })
+    if not rows:
+        return {}, {}
+    df_idx = pd.DataFrame(rows)
+    pe_med = (
+        pd.to_numeric(df_idx["PE"], errors="coerce")
+        .groupby(df_idx["Settore"])
+        .median()
+        .dropna()
+        .to_dict()
+    )
+    pb_med = (
+        pd.to_numeric(df_idx["PB"], errors="coerce")
+        .groupby(df_idx["Settore"])
+        .median()
+        .dropna()
+        .to_dict()
+    )
+    return pe_med, pb_med
+
+
+def enrich_with_fair_value(
+    df_res: pd.DataFrame,
+    include_sp500_benchmark: bool = True,
+) -> pd.DataFrame:
+    """
+    Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
+    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 24h).
+    - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
+    """
     out = df_res.copy()
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
     snap = fetch_valuation_snapshot(tickers)
 
-    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals = [], [], [], [], [], []
+    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals, qtypes = [], [], [], [], [], [], []
     for _, row in out.iterrows():
         t = str(row["Ticker"]).upper()
         info = snap.get(t, {})
+        qtypes.append(str(info.get("QuoteType", "")).upper())
         sectors.append(info.get("Settore", "N/D"))
         pe_vals.append(info.get("PE"))
         pb_vals.append(info.get("PB"))
@@ -560,6 +603,7 @@ def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
         eps_vals.append(info.get("EPS"))
         bvps_vals.append(info.get("BVPS"))
 
+    out["_QuoteType"] = qtypes
     out["Settore"] = sectors
     out["P/E"] = pe_vals
     out["P/B"] = pb_vals
@@ -567,20 +611,58 @@ def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
     out["_EPS"] = eps_vals
     out["_BVPS"] = bvps_vals
 
+    non_etf_mask = (out["_QuoteType"] != "ETF") & (out["Mercato"] != "ETF")
     pe_series = pd.to_numeric(out["P/E"], errors="coerce")
     pb_series = pd.to_numeric(out["P/B"], errors="coerce")
+    local_pe_med = pe_series.where(non_etf_mask).groupby(out["Settore"]).transform("median")
+    local_pb_med = pb_series.where(non_etf_mask).groupby(out["Settore"]).transform("median")
 
-    sector_pe_med = pe_series.groupby(out["Settore"]).transform("median")
-    sector_pb_med = pb_series.groupby(out["Settore"]).transform("median")
+    needed_markets = set(out.loc[non_etf_mask, "Mercato"].astype(str).unique().tolist())
+    benchmark_maps: dict[str, tuple[dict[str, float], dict[str, float]]] = {}
 
-    out["P/E Settore"] = sector_pe_med
-    out["P/B Settore"] = sector_pb_med
+    if "FTSE MIB" in needed_markets:
+        benchmark_maps["FTSE MIB"] = _index_medians_by_sector(tuple(FTSE_MIB_TICKERS))
+    if "CAC 40" in needed_markets:
+        benchmark_maps["CAC 40"] = _index_medians_by_sector(tuple(get_cac40_tickers()))
+    if include_sp500_benchmark and "S&P 500" in needed_markets:
+        benchmark_maps["S&P 500"] = _index_medians_by_sector(tuple(get_sp500_tickers()))
+
+    pe_sec_out, pb_sec_out = [], []
+    for idx, row in out.iterrows():
+        if not bool(non_etf_mask.iloc[idx]):
+            pe_sec_out.append(np.nan)
+            pb_sec_out.append(np.nan)
+            continue
+
+        mkt = str(row.get("Mercato", ""))
+        sec = str(row.get("Settore", "N/D"))
+        pe_val = local_pe_med.iloc[idx]
+        pb_val = local_pb_med.iloc[idx]
+
+        if mkt in benchmark_maps:
+            b_pe, b_pb = benchmark_maps[mkt]
+            if sec in b_pe:
+                pe_val = b_pe[sec]
+            if sec in b_pb:
+                pb_val = b_pb[sec]
+
+        pe_sec_out.append(pe_val)
+        pb_sec_out.append(pb_val)
+
+    out["P/E Settore"] = pe_sec_out
+    out["P/B Settore"] = pb_sec_out
 
     fair_values = []
     val_diffs_pct = []
     val_labels = []
 
-    for _, row in out.iterrows():
+    for idx, row in out.iterrows():
+        if not bool(non_etf_mask.iloc[idx]):
+            fair_values.append(np.nan)
+            val_diffs_pct.append(np.nan)
+            val_labels.append("N/D")
+            continue
+
         price = _safe_pos_float(row.get("Prezzo"))
         pe = _safe_pos_float(row.get("P/E"))
         pb = _safe_pos_float(row.get("P/B"))
@@ -624,7 +706,7 @@ def enrich_with_fair_value(df_res: pd.DataFrame) -> pd.DataFrame:
     out["Fair Value"] = fair_values
     out["Scost. FV (%)"] = val_diffs_pct
     out["Valutazione"] = val_labels
-    return out.drop(columns=["_TargetPrice", "_EPS", "_BVPS"])
+    return out.drop(columns=["_QuoteType", "_TargetPrice", "_EPS", "_BVPS"])
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -1053,9 +1135,11 @@ def render_valuation_box(
     selected_ticker: str,
     detail_row: pd.Series,
     context_df: pd.DataFrame | None = None,
+    include_sp500_benchmark: bool = True,
 ):
     """Mostra Fair Value stimato, confronto P/E e P/B e tabella singola riga con '?' nell'header."""
     settore = str(detail_row.get("Settore", "N/D"))
+    mercato = str(detail_row.get("Mercato", ""))
     fv = detail_row.get("Fair Value", np.nan)
     scost = detail_row.get("Scost. FV (%)", np.nan)
     val_label = _format_fv_cell("Valutazione", detail_row.get("Valutazione", "N/D"))
@@ -1089,9 +1173,17 @@ def render_valuation_box(
             detail_row=detail_row,
         )
 
+        if mercato == "ETF":
+            bench_note = "ETF esclusi dal confronto settoriale (Fair Value non applicabile)."
+        elif mercato in ("FTSE MIB", "CAC 40"):
+            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 24h)."
+        elif mercato == "S&P 500" and include_sp500_benchmark:
+            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 24h)."
+        else:
+            bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
+
         st.caption(
-            "Stima euristica basata su multipli (P/E, P/B) confrontati con la mediana di settore "
-            "del paniere e target consenso (se disponibile). Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
+            f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
         )
 
 
@@ -1103,6 +1195,7 @@ def render_price_and_analogs_detail(
     target_ret_pct: float,
     show_portfolio_checkbox: bool = True,
     context_df: pd.DataFrame | None = None,
+    include_sp500_benchmark: bool = True,
 ):
     """Renderizza grafico prezzo, fair value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
@@ -1144,6 +1237,7 @@ def render_price_and_analogs_detail(
         selected_ticker=selected_ticker,
         detail_row=detail_row,
         context_df=context_df,
+        include_sp500_benchmark=include_sp500_benchmark,
     )
 
     if show_portfolio_checkbox:
@@ -1479,6 +1573,16 @@ def render_asset_tab(
                 help="Si aggiorna automaticamente al cambio paniere; puoi anche modificarlo o ridurlo a mano prima di avviare l'analisi.",
             )
 
+        sp500_bench_key = f"{section_key}_sp500_bench"
+        include_sp500_bench = True
+        if allow_market_baskets:
+            include_sp500_bench = st.checkbox(
+                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
+                value=True,
+                key=sp500_bench_key,
+                help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona solo se vuoi usare il sottoinsieme corrente per l'S&P 500.",
+            )
+
         run_btn = st.button(
             "Avvia analisi",
             type="primary",
@@ -1494,6 +1598,7 @@ def render_asset_tab(
             "k": k_neighbors,
             "horizon": horizon_days,
             "target_ret": target_ret_pct,
+            "sp500_bench": bool(include_sp500_bench),
         }
 
     if state_key in st.session_state and st.session_state[state_key]["tickers"]:
@@ -1512,7 +1617,11 @@ def render_asset_tab(
             return
 
         df_res = ensure_result_schema(pd.DataFrame(raw_results))
-        df_res = enrich_with_fair_value(df_res)
+        sp500_bench_active = bool(cfg.get("sp500_bench", True))
+        df_res = enrich_with_fair_value(
+            df_res,
+            include_sp500_benchmark=sp500_bench_active,
+        )
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -1708,6 +1817,7 @@ def render_asset_tab(
                 target_ret_pct=t_active,
                 show_portfolio_checkbox=True,
                 context_df=df_res,
+                include_sp500_benchmark=sp500_bench_active,
             )
         else:
             st.info("Nessun risultato soddisfa i filtri attivi.")
@@ -1726,9 +1836,9 @@ def _bias_label(row: pd.Series) -> str:
 
 
 def render_sell_portfolio_tab():
-    """Scheda Sell / Portafoglio: sync cloud via ID e monitoraggio rischio."""
+    """Scheda Sell / Portafoglio: sync cloud via nome/ID e monitoraggio rischio."""
     st.caption(
-        "Usa un ID portafoglio per sincronizzare la lista tra PC e telefono (anche per altri utenti, "
+        "Usa un nome portafoglio per sincronizzare la lista tra PC e telefono (anche per altri utenti, "
         "senza condividere il file Google). Nessun login: non usare per dati sensibili."
     )
 
@@ -1746,31 +1856,20 @@ def render_sell_portfolio_tab():
         st.warning(st.session_state.pop("cloud_error_msg"))
 
     expander_label = (
-        f"ID Portafoglio: {current_pid} ({len(watchlist)} posizioni)"
+        f"Nome portafoglio: {current_pid} ({len(watchlist)} posizioni)"
         if current_pid
-        else f"ID Portafoglio ({len(watchlist)} posizioni)"
+        else f"Nome portafoglio ({len(watchlist)} posizioni)"
     )
 
     with st.expander(expander_label, expanded=not bool(current_pid)):
-        id_col, gen_col, load_col, save_col = st.columns([2.6, 1.1, 1.2, 1.2])
+        id_col, load_col, save_col = st.columns([3.7, 1.2, 1.2])
         with id_col:
             st.text_input(
-                "ID Portafoglio",
-                placeholder="Es. PF-A1B2C3D4E5",
+                "Nome portafoglio",
+                placeholder="Es. CESARE-24",
                 key="sell_id_input",
-                help="Codice univoco salvato nel Foglio tramite Web App. Puoi aprirlo anche con ?id=CODICE.",
+                help="Nome univoco salvato nel Foglio tramite Web App. Puoi aprirlo anche con ?id=NOME.",
             )
-        with gen_col:
-            st.write("")
-            if st.button("Genera ID", width="stretch", key="sell_gen_id_btn"):
-                new_id = generate_portfolio_id()
-                set_portfolio_id(new_id, sync_url=True, update_input_key=False)
-                st.session_state["sell_pending_pid"] = new_id
-                st.session_state["_cloud_loaded_id"] = new_id
-                st.session_state["cloud_status_msg"] = (
-                    f"Nuovo ID generato: {new_id}. Clicca 'Salva' per registrarlo."
-                )
-                st.rerun()
         with load_col:
             st.write("")
             if st.button(
@@ -1782,7 +1881,7 @@ def render_sell_portfolio_tab():
                 raw_input = st.session_state.get("sell_id_input", "")
                 pid_to_load = set_portfolio_id(raw_input, sync_url=True, update_input_key=False)
                 if not pid_to_load:
-                    st.warning("Inserisci o genera un ID portafoglio valido.")
+                    st.warning("Inserisci un nome portafoglio valido.")
                 else:
                     ok, cloud_tickers, updated_at = load_portfolio_from_cloud(pid_to_load)
                     if ok:
@@ -1810,7 +1909,7 @@ def render_sell_portfolio_tab():
                 raw_input = st.session_state.get("sell_id_input", "")
                 pid_to_save = set_portfolio_id(raw_input, sync_url=True, update_input_key=False)
                 if not pid_to_save:
-                    st.warning("Inserisci o genera un ID portafoglio valido prima di salvare.")
+                    st.warning("Inserisci un nome portafoglio valido prima di salvare.")
                 else:
                     ok, updated_at = save_portfolio_to_cloud(pid_to_save, watchlist)
                     if ok:
@@ -1867,7 +1966,7 @@ def render_sell_portfolio_tab():
     if not watchlist:
         st.info(
             "Nessun titolo in portafoglio. Vai in una scheda **Buy**, apri **Dettaglio Titolo e Analoghi Storici** "
-            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker o carica un ID."
+            "e spunta **Aggiungi in portafoglio**, oppure inserisci un ticker o carica un nome portafoglio."
         )
         return
 
@@ -1907,6 +2006,13 @@ def render_sell_portfolio_tab():
         with p4:
             k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
+        include_sp500_sell = st.checkbox(
+            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
+            value=True,
+            key="sell_sp500_bench",
+            help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
+        )
+
     raw_results = run_full_scan(
         tuple(watchlist),
         period=period,
@@ -1921,7 +2027,11 @@ def render_sell_portfolio_tab():
         return
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
-    df_sell = enrich_with_fair_value(df_sell)
+    sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
+    df_sell = enrich_with_fair_value(
+        df_sell,
+        include_sp500_benchmark=sp500_sell_active,
+    )
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
@@ -2034,6 +2144,7 @@ def render_sell_portfolio_tab():
         target_ret_pct=target_ret_pct,
         show_portfolio_checkbox=False,
         context_df=df_sell,
+        include_sp500_benchmark=sp500_sell_active,
     )
 
 
