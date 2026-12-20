@@ -1866,7 +1866,6 @@ def render_sell_portfolio_tab():
         with id_col:
             st.text_input(
                 "Nome portafoglio",
-                placeholder="Es. CESARE-24",
                 key="sell_id_input",
                 help="Nome univoco salvato nel Foglio tramite Web App. Puoi aprirlo anche con ?id=NOME.",
             )
