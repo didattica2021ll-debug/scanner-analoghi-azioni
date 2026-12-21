@@ -90,6 +90,17 @@ CAC40_BASE: dict[str, str] = {
     "WLN.PA": "Worldline",
 }
 
+SETTORI_NOTI_FALLBACK: dict[str, str] = {
+    "BMPS.MI": "Financial Services",
+    "BPE.MI": "Financial Services",
+    "UCG.MI": "Financial Services",
+    "ISP.MI": "Financial Services",
+    "MB.MI": "Financial Services",
+    "G.MI": "Financial Services",
+    "ENI.MI": "Energy",
+    "ENEL.MI": "Utilities",
+}
+
 PRICE_RANGE_MAP = {
     "6 mesi": "6mo",
     "1 anno": "1y",
@@ -540,42 +551,58 @@ def _safe_pos_float(val) -> float | None:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h e fallback."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
     def _fetch_one(sym: str) -> tuple[str, dict]:
+        fallback_sector = SETTORI_NOTI_FALLBACK.get(sym, "N/D")
+        empty = {
+            "QuoteType": "ETF" if sym in ETF_PRINCIPALI else "",
+            "Settore": fallback_sector,
+            "PE": None,
+            "PB": None,
+            "TargetPrice": None,
+            "EPS": None,
+            "BVPS": None,
+        }
         try:
-            info = yf.Ticker(sym).info or {}
-            quote_type = str(info.get("quoteType") or "").strip().upper()
-            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
-            pe = _safe_pos_float(info.get("trailingPE"))
-            fwd_pe = _safe_pos_float(info.get("forwardPE"))
+            tk = yf.Ticker(sym)
+            info = tk.info or {}
+            quote_type = str(info.get("quoteType") or empty["QuoteType"]).strip().upper()
+            raw_sector = str(
+                info.get("sector") or info.get("sectorDisp") or ""
+            ).strip()
+            sector = raw_sector if raw_sector else (
+                fallback_sector if quote_type != "ETF" else "ETF"
+            )
+            pe = _safe_pos_float(info.get("trailingPE")) or _safe_pos_float(info.get("forwardPE"))
             pb = _safe_pos_float(info.get("priceToBook"))
             target_mean = _safe_pos_float(info.get("targetMeanPrice"))
             eps = _safe_pos_float(info.get("trailingEps"))
             bvps = _safe_pos_float(info.get("bookValue"))
+
+            if pe is None and eps is not None:
+                try:
+                    last_p = _safe_pos_float(getattr(tk.fast_info, "last_price", None))
+                    if last_p:
+                        pe = last_p / eps
+                except Exception:
+                    pass
+
             return sym, {
                 "QuoteType": quote_type,
                 "Settore": sector if sector else "N/D",
-                "PE": pe if pe is not None else fwd_pe,
+                "PE": pe,
                 "PB": pb,
                 "TargetPrice": target_mean,
                 "EPS": eps,
                 "BVPS": bvps,
             }
         except Exception:
-            return sym, {
-                "QuoteType": "",
-                "Settore": "N/D",
-                "PE": None,
-                "PB": None,
-                "TargetPrice": None,
-                "EPS": None,
-                "BVPS": None,
-            }
+            return sym, empty
 
-    max_workers = min(8, max(1, len(tickers)))
+    max_workers = min(6, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
@@ -592,8 +619,11 @@ def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, 
     for sym, info in snap.items():
         if str(info.get("QuoteType", "")).upper() == "ETF":
             continue
+        sector = str(info.get("Settore") or "").strip()
+        if not sector or sector.upper() == "N/D":
+            continue
         rows.append({
-            "Settore": info.get("Settore", "N/D"),
+            "Settore": sector,
             "PE": info.get("PE"),
             "PB": info.get("PB"),
         })
@@ -800,28 +830,6 @@ def _store_in_shared_scan_cache(
             "meta": meta,
             "row": clean_row,
         }
-
-
-def _get_shared_scan_row(
-    ticker: str,
-    period: str,
-    k: int,
-    horizon: int,
-    target_ret: float,
-    allow_any_params_fallback: bool = True,
-) -> dict | None:
-    cache = st.session_state.get("shared_scan_rows", {})
-    entry = cache.get(str(ticker).strip().upper())
-    if not entry:
-        return None
-    meta = (str(period), int(k), int(horizon), float(target_ret))
-    if entry.get("meta") == meta:
-        return dict(entry["row"])
-    if allow_any_params_fallback:
-        row_copy = dict(entry["row"])
-        row_copy["_from_different_knn_params"] = True
-        return row_copy
-    return None
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -1297,6 +1305,9 @@ def render_valuation_box(
             bench_note = f"Categoria {categoria} · Mediane settoriali calcolate sull'intero S&P 500 (cache 24h)."
         else:
             bench_note = f"Categoria {categoria} · Mediane settoriali sul perimetro disponibile."
+
+        if pd.isna(fv) and categoria != "ETF":
+            bench_note += " · Dati fondamentali non restituiti dal provider in questa sessione."
 
         st.caption(
             f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
@@ -2182,7 +2193,6 @@ def render_sell_portfolio_tab():
 
         if st.button("Svuota cache fondamentale (24h)", key="sell_reset_fv_cache"):
             fetch_valuation_snapshot.clear()
-            _index_medians_by_sector.clear()
             st.rerun()
 
     sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
