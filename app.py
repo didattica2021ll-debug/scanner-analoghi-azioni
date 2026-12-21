@@ -150,6 +150,20 @@ FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
     ),
 ]
 
+_DERIVED_FV_COLS = {
+    "Settore",
+    "P/E",
+    "P/B",
+    "P/E Settore",
+    "P/B Settore",
+    "Fair Value",
+    "Scost. FV (%)",
+    "Valutazione",
+    "Alert Uscita",
+    "Bias",
+    "_alert_rank",
+}
+
 
 def parse_tickers(raw_text: str) -> list[str]:
     tokens = re.split(r"[,;\s\n\r]+", str(raw_text or "").upper().strip())
@@ -624,8 +638,12 @@ def enrich_with_fair_value(
         benchmark_maps["FTSE MIB"] = _index_medians_by_sector(tuple(FTSE_MIB_TICKERS))
     if "CAC 40" in needed_markets:
         benchmark_maps["CAC 40"] = _index_medians_by_sector(tuple(get_cac40_tickers()))
-    if include_sp500_benchmark and "S&P 500" in needed_markets:
-        benchmark_maps["S&P 500"] = _index_medians_by_sector(tuple(get_sp500_tickers()))
+    if include_sp500_benchmark and ("S&P 500" in needed_markets or "USA" in needed_markets):
+        sp500_meds = _index_medians_by_sector(tuple(get_sp500_tickers()))
+        if "S&P 500" in needed_markets:
+            benchmark_maps["S&P 500"] = sp500_meds
+        if "USA" in needed_markets:
+            benchmark_maps["USA"] = sp500_meds
 
     pe_sec_out, pb_sec_out = [], []
     for idx, row in out.iterrows():
@@ -728,16 +746,21 @@ def _store_in_shared_scan_cache(
     horizon: int,
     target_ret: float,
 ) -> None:
-    """Salva in sessione le righe arricchite per riallineare Sell ai dati di Azioni/ETF."""
+    """Salva in sessione solo i dati base + kNN (senza colonne derivate/badge) per riallineare Sell."""
     cache = st.session_state.setdefault("shared_scan_rows", {})
     meta = (str(period), int(k), int(horizon), float(target_ret))
     for _, row in df_enriched.iterrows():
         t = str(row.get("Ticker", "")).strip().upper()
         if not t:
             continue
+        clean_row = {
+            col_name: val
+            for col_name, val in row.to_dict().items()
+            if col_name not in _DERIVED_FV_COLS
+        }
         cache[t] = {
             "meta": meta,
-            "row": row.to_dict(),
+            "row": clean_row,
         }
 
 
@@ -757,7 +780,6 @@ def _get_shared_scan_row(
     if entry.get("meta") == meta:
         return dict(entry["row"])
     if allow_any_params_fallback:
-        # Riutilizza almeno dati fondamentali/Mercato/Settore/Fair Value se i parametri kNN differiscono
         row_copy = dict(entry["row"])
         row_copy["_from_different_knn_params"] = True
         return row_copy
@@ -1232,7 +1254,7 @@ def render_valuation_box(
             bench_note = "ETF esclusi dal confronto settoriale (Fair Value non applicabile)."
         elif mercato in ("FTSE MIB", "CAC 40"):
             bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 24h)."
-        elif mercato == "S&P 500" and include_sp500_benchmark:
+        elif mercato in ("S&P 500", "USA") and include_sp500_benchmark:
             bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 24h)."
         else:
             bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
@@ -2073,8 +2095,11 @@ def render_sell_portfolio_tab():
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
         )
 
-    # Allineamento ad Azioni: usa il mercato risolto (non "Portafoglio") e riutilizza la cache condivisa
-    # quando i parametri kNN coincidono; altrimenti ricalcola solo i ticker mancanti.
+        if st.button("Ricalcola Fair Value (svuota cache 24h)", key="sell_reset_fv_cache"):
+            fetch_valuation_snapshot.clear()
+            _index_medians_by_sector.clear()
+            st.rerun()
+
     markets_resolved = resolve_markets(tuple(watchlist), default_category="Azioni")
     exact_rows: list[dict] = []
     missing_for_scan: list[str] = []
@@ -2110,7 +2135,6 @@ def render_sell_portfolio_tab():
         return
 
     df_sell = ensure_result_schema(pd.DataFrame(merged_rows))
-    # Riallinea Mercato al mercato reale risolto (es. FTSE MIB, CAC 40, S&P 500, ETF)
     df_sell["Mercato"] = df_sell["Ticker"].map(
         lambda x: markets_resolved.get(str(x).upper(), detect_market(str(x).upper()))
     )
