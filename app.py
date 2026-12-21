@@ -914,7 +914,40 @@ def build_seasonal_window_table(
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def run_full_scan(
+def _scan_batch_cached(
+    batch_tuple: tuple[str, ...],
+    names_items: tuple[tuple[str, str], ...],
+    markets_items: tuple[tuple[str, str], ...],
+    period: str,
+    k: int,
+    horizon_days: int,
+    target_ret_pct: float,
+    default_category: str,
+) -> list[dict]:
+    """Funzione pura e cacheata per singolo blocco di ticker (senza elementi UI)."""
+    names_map = dict(names_items)
+    markets_map = dict(markets_items)
+    batch = list(batch_tuple)
+    data_map = download_batch(batch, period=period)
+    batch_results: list[dict] = []
+    for t in batch:
+        df = data_map.get(t)
+        if df is not None:
+            res = analyze_single_df(
+                t,
+                df,
+                k=k,
+                horizon_days=horizon_days,
+                target_ret_pct=target_ret_pct,
+                company_name=names_map.get(t, t),
+                market_label=markets_map.get(t, default_category or detect_market(t)),
+            )
+            if res is not None:
+                batch_results.append(res)
+    return batch_results
+
+
+def run_full_scan_with_progress(
     tickers_tuple: tuple[str, ...],
     period: str,
     k: int,
@@ -922,41 +955,45 @@ def run_full_scan(
     target_ret_pct: float,
     default_category: str,
 ) -> list[dict]:
-    """Esegue la scansione a blocchi di 50 titoli con cache di 1 ora."""
+    """Esegue la scansione a blocchi di 50 titoli mostrando una barra di avanzamento reale."""
     tickers = list(tickers_tuple)
-    names_map = resolve_company_names(tickers_tuple)
-    markets_map = resolve_markets(tickers_tuple, default_category)
-    batch_size = 50
-    results = []
-
-    progress_bar = st.progress(0, text="Avvio download dati...")
     total = len(tickers)
+    if total == 0:
+        return []
 
-    for start in range(0, total, batch_size):
-        batch = tickers[start : start + batch_size]
-        pct = min(start / max(total, 1), 0.99)
-        progress_bar.progress(
-            pct,
-            text=f"Analisi blocco {start + 1}–{min(start + batch_size, total)} di {total} titoli...",
-        )
+    bar = st.progress(0.0, text="Risoluzione anagrafiche e mercati...")
+    results: list[dict] = []
+    batch_size = 50
 
-        data_map = download_batch(batch, period=period)
-        for t in batch:
-            df = data_map.get(t)
-            if df is not None:
-                res = analyze_single_df(
-                    t,
-                    df,
-                    k=k,
-                    horizon_days=horizon_days,
-                    target_ret_pct=target_ret_pct,
-                    company_name=names_map.get(t, t),
-                    market_label=markets_map.get(t, default_category or detect_market(t)),
-                )
-                if res is not None:
-                    results.append(res)
+    try:
+        names_map = resolve_company_names(tickers_tuple)
+        markets_map = resolve_markets(tickers_tuple, default_category)
+        names_items = tuple(sorted((t, names_map.get(t, t)) for t in tickers))
+        markets_items = tuple(sorted((t, markets_map.get(t, default_category)) for t in tickers))
 
-    progress_bar.empty()
+        for start in range(0, total, batch_size):
+            end = min(start + batch_size, total)
+            batch_tuple = tuple(tickers[start:end])
+            bar.progress(
+                start / total,
+                text=f"Prezzi & analoghi: {end}/{total} titoli...",
+            )
+            batch_res = _scan_batch_cached(
+                batch_tuple,
+                names_items,
+                markets_items,
+                period,
+                k,
+                horizon_days,
+                target_ret_pct,
+                default_category,
+            )
+            results.extend(batch_res)
+
+        bar.progress(1.0, text=f"Analisi prezzi completata ({total}/{total} titoli).")
+    finally:
+        bar.empty()
+
     return results
 
 
@@ -1718,7 +1755,7 @@ def render_asset_tab(
 
     if state_key in st.session_state and st.session_state[state_key]["tickers"]:
         cfg = st.session_state[state_key]
-        raw_results = run_full_scan(
+        raw_results = run_full_scan_with_progress(
             cfg["tickers"],
             cfg["period"],
             cfg["k"],
@@ -1733,10 +1770,11 @@ def render_asset_tab(
 
         df_res = ensure_result_schema(pd.DataFrame(raw_results))
         sp500_bench_active = bool(cfg.get("sp500_bench", True))
-        df_res = enrich_with_fair_value(
-            df_res,
-            include_sp500_benchmark=sp500_bench_active,
-        )
+        with st.spinner("Calcolo Fair Value e mediane di settore..."):
+            df_res = enrich_with_fair_value(
+                df_res,
+                include_sp500_benchmark=sp500_bench_active,
+            )
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -2146,7 +2184,7 @@ def render_sell_portfolio_tab():
         )
 
     try:
-        raw_results = run_full_scan(
+        raw_results = run_full_scan_with_progress(
             tuple(watchlist),
             period=period,
             k=k_neighbors,
@@ -2176,10 +2214,11 @@ def render_sell_portfolio_tab():
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
     sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
-    df_sell = enrich_with_fair_value(
-        df_sell,
-        include_sp500_benchmark=sp500_sell_active,
-    )
+    with st.spinner("Calcolo Fair Value e mediane di settore..."):
+        df_sell = enrich_with_fair_value(
+            df_sell,
+            include_sp500_benchmark=sp500_sell_active,
+        )
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
