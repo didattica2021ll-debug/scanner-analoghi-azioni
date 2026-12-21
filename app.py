@@ -5,7 +5,6 @@ import json
 import re
 import secrets
 import string
-import time
 from urllib.parse import quote
 
 import altair as alt
@@ -161,16 +160,6 @@ def parse_tickers(raw_text: str) -> list[str]:
             seen.add(tok)
             clean.append(tok)
     return clean
-
-
-def _norm_lookup(text: str) -> str:
-    txt = str(text or "").lower().strip()
-    txt = re.sub(
-        r"\b(s\.?p\.?a\.?|s\.?r\.?l\.?|n\.?v\.?|inc\.?|corp\.?|ltd\.?|plc|etf|ucits)\b",
-        " ",
-        txt,
-    )
-    return re.sub(r"\s+", " ", txt).strip()
 
 
 # --- SYNC CLOUD (GOOGLE APPS SCRIPT + NOME/ID PORTAFOGLIO) ---
@@ -448,59 +437,6 @@ def get_cac40_tickers() -> list[str]:
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def get_searchable_ticker_catalog(include_sp500: bool = True) -> list[tuple[str, str]]:
-    """Restituisce coppie (ticker, nome) ordinate per nome."""
-    catalog: dict[str, str] = {}
-
-    sources = [
-        ETF_PRINCIPALI,
-        NOMI_FTSE_MIB,
-        CAC40_BASE,
-        get_cac40_names_and_tickers(),
-        TUTTI_NOMI_NOTI,
-    ]
-    if include_sp500:
-        sources.append(get_sp500_names_and_tickers())
-
-    for src in sources:
-        if not src:
-            continue
-        for k, v in src.items():
-            ticker = str(k).strip().upper()
-            name = str(v).strip()
-            if ticker and name:
-                catalog.setdefault(ticker, name)
-
-    return sorted(catalog.items(), key=lambda x: x[1].lower())
-
-
-def search_catalog_by_name(
-    query: str,
-    catalog: list[tuple[str, str]],
-    limit: int = 25,
-) -> list[tuple[str, str]]:
-    q = _norm_lookup(query)
-    if not q:
-        return catalog[:limit]
-    tokens = q.split()
-    scored: list[tuple[int, str, str]] = []
-    for ticker, name in catalog:
-        hay = _norm_lookup(f"{name} {ticker}")
-        norm_name = _norm_lookup(name)
-        if q == norm_name or q == ticker.lower():
-            score = 100
-        elif norm_name.startswith(q) or ticker.lower().startswith(q):
-            score = 80
-        elif all(tok in hay for tok in tokens):
-            score = 60
-        else:
-            continue
-        scored.append((score, ticker, name))
-    scored.sort(key=lambda x: (-x[0], x[2].lower()))
-    return [(t, n) for _, t, n in scored[:limit]]
-
-
-@st.cache_data(ttl=86400, show_spinner=False)
 def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
     """Restituisce il nome esteso per ciascun ticker usando dizionari noti e fallback yfinance."""
     known_names: dict[str, str] = {}
@@ -563,74 +499,50 @@ def _safe_pos_float(val) -> float | None:
     return None
 
 
-def _fetch_single_valuation_info(sym: str) -> dict:
-    empty = {
-        "QuoteType": "",
-        "Settore": "N/D",
-        "PE": None,
-        "PB": None,
-        "TargetPrice": None,
-        "EPS": None,
-        "BVPS": None,
-    }
-    for attempt in range(2):
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
+    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
+    out: dict[str, dict] = {}
+
+    def _fetch_one(sym: str) -> tuple[str, dict]:
         try:
             info = yf.Ticker(sym).info or {}
             quote_type = str(info.get("quoteType") or "").strip().upper()
-            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip() or "N/D"
+            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
             pe = _safe_pos_float(info.get("trailingPE"))
             fwd_pe = _safe_pos_float(info.get("forwardPE"))
             pb = _safe_pos_float(info.get("priceToBook"))
             target_mean = _safe_pos_float(info.get("targetMeanPrice"))
             eps = _safe_pos_float(info.get("trailingEps"))
             bvps = _safe_pos_float(info.get("bookValue"))
-
-            payload = {
+            return sym, {
                 "QuoteType": quote_type,
-                "Settore": sector,
+                "Settore": sector if sector else "N/D",
                 "PE": pe if pe is not None else fwd_pe,
                 "PB": pb,
                 "TargetPrice": target_mean,
                 "EPS": eps,
                 "BVPS": bvps,
             }
-            has_data = sector != "N/D" or any(
-                payload[k] is not None for k in ("PE", "PB", "TargetPrice", "EPS", "BVPS")
-            )
-            if has_data or attempt == 1:
-                return payload
         except Exception:
-            pass
-        time.sleep(0.4 * (attempt + 1))
-    return empty
+            return sym, {
+                "QuoteType": "",
+                "Settore": "N/D",
+                "PE": None,
+                "PB": None,
+                "TargetPrice": None,
+                "EPS": None,
+                "BVPS": None,
+            }
 
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def _fetch_valuation_cached_ok(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Cache di 24h solo per i ticker che hanno restituito dati fondamentali validi."""
-    out: dict[str, dict] = {}
-    max_workers = min(4, max(1, len(tickers_tuple)))
+    max_workers = min(8, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(_fetch_single_valuation_info, t): t for t in tickers_tuple}
+        futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
-            sym = futures[fut]
-            payload = fut.result()
-            has_data = payload.get("Settore", "N/D") != "N/D" or any(
-                payload.get(k) is not None for k in ("PE", "PB", "TargetPrice", "EPS", "BVPS")
-            )
-            if has_data:
-                out[sym] = payload
-    return out
+            sym, payload = fut.result()
+            out[sym] = payload
 
-
-def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso senza bloccare in cache gli N/D."""
-    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
-    cached = _fetch_valuation_cached_ok(tickers)
-    out = dict(cached)
-    missing = [t for t in tickers if t not in out]
-    for sym in missing:
-        out[sym] = _fetch_single_valuation_info(sym)
     return out
 
 
@@ -756,10 +668,6 @@ def enrich_with_fair_value(
         pb = _safe_pos_float(row.get("P/B"))
         pe_sec = _safe_pos_float(row.get("P/E Settore"))
         pb_sec = _safe_pos_float(row.get("P/B Settore"))
-        if pe_sec is None:
-            pe_sec = _safe_pos_float(local_pe_med.iloc[idx])
-        if pb_sec is None:
-            pb_sec = _safe_pos_float(local_pb_med.iloc[idx])
         target_p = _safe_pos_float(row.get("_TargetPrice"))
         eps = _safe_pos_float(row.get("_EPS"))
         bvps = _safe_pos_float(row.get("_BVPS"))
@@ -914,40 +822,7 @@ def build_seasonal_window_table(
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _scan_batch_cached(
-    batch_tuple: tuple[str, ...],
-    names_items: tuple[tuple[str, str], ...],
-    markets_items: tuple[tuple[str, str], ...],
-    period: str,
-    k: int,
-    horizon_days: int,
-    target_ret_pct: float,
-    default_category: str,
-) -> list[dict]:
-    """Funzione pura e cacheata per singolo blocco di ticker (senza elementi UI)."""
-    names_map = dict(names_items)
-    markets_map = dict(markets_items)
-    batch = list(batch_tuple)
-    data_map = download_batch(batch, period=period)
-    batch_results: list[dict] = []
-    for t in batch:
-        df = data_map.get(t)
-        if df is not None:
-            res = analyze_single_df(
-                t,
-                df,
-                k=k,
-                horizon_days=horizon_days,
-                target_ret_pct=target_ret_pct,
-                company_name=names_map.get(t, t),
-                market_label=markets_map.get(t, default_category or detect_market(t)),
-            )
-            if res is not None:
-                batch_results.append(res)
-    return batch_results
-
-
-def run_full_scan_with_progress(
+def run_full_scan(
     tickers_tuple: tuple[str, ...],
     period: str,
     k: int,
@@ -955,45 +830,41 @@ def run_full_scan_with_progress(
     target_ret_pct: float,
     default_category: str,
 ) -> list[dict]:
-    """Esegue la scansione a blocchi di 50 titoli mostrando una barra di avanzamento reale."""
+    """Esegue la scansione a blocchi di 50 titoli con cache di 1 ora."""
     tickers = list(tickers_tuple)
-    total = len(tickers)
-    if total == 0:
-        return []
-
-    bar = st.progress(0.0, text="Risoluzione anagrafiche e mercati...")
-    results: list[dict] = []
+    names_map = resolve_company_names(tickers_tuple)
+    markets_map = resolve_markets(tickers_tuple, default_category)
     batch_size = 50
+    results = []
 
-    try:
-        names_map = resolve_company_names(tickers_tuple)
-        markets_map = resolve_markets(tickers_tuple, default_category)
-        names_items = tuple(sorted((t, names_map.get(t, t)) for t in tickers))
-        markets_items = tuple(sorted((t, markets_map.get(t, default_category)) for t in tickers))
+    progress_bar = st.progress(0, text="Avvio download dati...")
+    total = len(tickers)
 
-        for start in range(0, total, batch_size):
-            end = min(start + batch_size, total)
-            batch_tuple = tuple(tickers[start:end])
-            bar.progress(
-                start / total,
-                text=f"Prezzi & analoghi: {end}/{total} titoli...",
-            )
-            batch_res = _scan_batch_cached(
-                batch_tuple,
-                names_items,
-                markets_items,
-                period,
-                k,
-                horizon_days,
-                target_ret_pct,
-                default_category,
-            )
-            results.extend(batch_res)
+    for start in range(0, total, batch_size):
+        batch = tickers[start : start + batch_size]
+        pct = min(start / max(total, 1), 0.99)
+        progress_bar.progress(
+            pct,
+            text=f"Analisi blocco {start + 1}–{min(start + batch_size, total)} di {total} titoli...",
+        )
 
-        bar.progress(1.0, text=f"Analisi prezzi completata ({total}/{total} titoli).")
-    finally:
-        bar.empty()
+        data_map = download_batch(batch, period=period)
+        for t in batch:
+            df = data_map.get(t)
+            if df is not None:
+                res = analyze_single_df(
+                    t,
+                    df,
+                    k=k,
+                    horizon_days=horizon_days,
+                    target_ret_pct=target_ret_pct,
+                    company_name=names_map.get(t, t),
+                    market_label=markets_map.get(t, default_category or detect_market(t)),
+                )
+                if res is not None:
+                    results.append(res)
 
+    progress_bar.empty()
     return results
 
 
@@ -1702,29 +1573,6 @@ def render_asset_tab(
                 help="Si aggiorna automaticamente al cambio paniere; puoi anche modificarlo o ridurlo a mano prima di avviare l'analisi.",
             )
 
-            catalog = get_searchable_ticker_catalog(include_sp500=allow_market_baskets)
-            q_name = st.text_input(
-                "Cerca per nome esteso",
-                placeholder="Es. Ferrari, Intesa, LVMH, Vanguard...",
-                key=f"{section_key}_name_search",
-            )
-            matches = search_catalog_by_name(q_name, catalog)
-            label_to_ticker = {f"{name} — {ticker}": ticker for ticker, name in matches}
-            picked_labels = st.multiselect(
-                "Aggiungi titoli trovati",
-                options=list(label_to_ticker.keys()),
-                key=f"{section_key}_name_picks",
-            )
-            if picked_labels and st.button(
-                "Aggiungi all'elenco ticker",
-                key=f"{section_key}_add_picked",
-            ):
-                current = parse_tickers(st.session_state.get(tickers_key, ""))
-                added = [label_to_ticker[lbl] for lbl in picked_labels]
-                merged = list(dict.fromkeys(current + added))
-                st.session_state[tickers_key] = ", ".join(merged)
-                st.rerun()
-
         sp500_bench_key = f"{section_key}_sp500_bench"
         include_sp500_bench = True
         if allow_market_baskets:
@@ -1755,7 +1603,7 @@ def render_asset_tab(
 
     if state_key in st.session_state and st.session_state[state_key]["tickers"]:
         cfg = st.session_state[state_key]
-        raw_results = run_full_scan_with_progress(
+        raw_results = run_full_scan(
             cfg["tickers"],
             cfg["period"],
             cfg["k"],
@@ -1770,11 +1618,10 @@ def render_asset_tab(
 
         df_res = ensure_result_schema(pd.DataFrame(raw_results))
         sp500_bench_active = bool(cfg.get("sp500_bench", True))
-        with st.spinner("Calcolo Fair Value e mediane di settore..."):
-            df_res = enrich_with_fair_value(
-                df_res,
-                include_sp500_benchmark=sp500_bench_active,
-            )
+        df_res = enrich_with_fair_value(
+            df_res,
+            include_sp500_benchmark=sp500_bench_active,
+        )
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -2097,24 +1944,6 @@ def render_sell_portfolio_tab():
                     set_sell_watchlist(watchlist + added, sync_url=True)
                     st.rerun()
 
-        sell_catalog = get_searchable_ticker_catalog(include_sp500=True)
-        sell_q = st.text_input(
-            "Cerca posizione per nome esteso",
-            placeholder="Es. Intesa, Eni, Ferrari, LVMH...",
-            key="sell_name_search",
-        )
-        sell_matches = search_catalog_by_name(sell_q, sell_catalog)
-        sell_label_to_ticker = {f"{name} — {ticker}": ticker for ticker, name in sell_matches}
-        sell_picks = st.multiselect(
-            "Seleziona titoli da aggiungere al portafoglio",
-            options=list(sell_label_to_ticker.keys()),
-            key="sell_name_picks",
-        )
-        if sell_picks and st.button("Aggiungi selezionati", key="sell_add_picked_btn"):
-            added = [sell_label_to_ticker[lbl] for lbl in sell_picks]
-            set_sell_watchlist(watchlist + added, sync_url=True)
-            st.rerun()
-
         active_pid = get_portfolio_id()
         unsynced = (
             bool(_sync_url())
@@ -2183,42 +2012,25 @@ def render_sell_portfolio_tab():
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
         )
 
-    try:
-        raw_results = run_full_scan_with_progress(
-            tuple(watchlist),
-            period=period,
-            k=k_neighbors,
-            horizon_days=horizon_days,
-            target_ret_pct=target_ret_pct,
-            default_category="Portafoglio",
-        )
-    except Exception as exc:
-        st.error(f"Errore durante l'analisi del portafoglio: {exc}")
-        return
+    raw_results = run_full_scan(
+        tuple(watchlist),
+        period=period,
+        k=k_neighbors,
+        horizon_days=horizon_days,
+        target_ret_pct=target_ret_pct,
+        default_category="Portafoglio",
+    )
 
     if not raw_results:
-        st.warning(
-            f"Nessun risultato valido per i ticker in portafoglio ({', '.join(watchlist)}) "
-            f"con storico '{period}' e orizzonte {horizon_days}gg. "
-            "Prova a cambiare periodo (es. 5y) o a verificare i ticker in 'Gestisci posizioni'."
-        )
+        st.warning("Impossibile calcolare le metriche per i ticker in portafoglio.")
         return
-
-    analyzed_tickers = {str(r.get("Ticker", "")).upper() for r in raw_results}
-    missing_tickers = [t for t in watchlist if t.upper() not in analyzed_tickers]
-    if missing_tickers:
-        st.info(
-            "Ticker esclusi per dati insufficienti o non trovati su Yahoo Finance: "
-            + ", ".join(missing_tickers)
-        )
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
     sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
-    with st.spinner("Calcolo Fair Value e mediane di settore..."):
-        df_sell = enrich_with_fair_value(
-            df_sell,
-            include_sp500_benchmark=sp500_sell_active,
-        )
+    df_sell = enrich_with_fair_value(
+        df_sell,
+        include_sp500_benchmark=sp500_sell_active,
+    )
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
