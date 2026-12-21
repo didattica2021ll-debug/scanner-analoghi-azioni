@@ -1,3 +1,7 @@
+import json
+from pathlib import Path
+import re
+import unicodedata
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -412,3 +416,106 @@ def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataF
             continue
 
     return result
+
+
+# --- RICERCA E MAPPATURA NOME ESTESO -> TICKER ---
+_LEGAL_SUFFIXES_RE = re.compile(
+    r"\b(s\.?p\.?a\.?|s\.?r\.?l\.?|s\.?a\.?s\.?|n\.?v\.?|s\.?e\.?|a\.?g\.?|inc\.?|corp\.?|co\.?|ltd\.?|plc|etf|ucits)\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_ticker_text(text: str) -> str:
+    """Normalizza nomi aziendali o ticker rimuovendo accenti, suffissi legali e punteggiatura."""
+    normalized = unicodedata.normalize("NFKD", str(text or ""))
+    stripped = "".join(ch for ch in normalized if not unicodedata.combining(ch)).lower()
+    stripped = _LEGAL_SUFFIXES_RE.sub(" ", stripped)
+    stripped = re.sub(r"[^a-z0-9.]+", " ", stripped)
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+def build_ticker_catalog(
+    *sources: dict[str, str],
+    custom_aliases_path: str = "custom_tickers.json",
+) -> list[tuple[str, str, str]]:
+    """Restituisce una lista deduplicata di tuple (ticker, nome_esteso, testo_normalizzato)."""
+    catalog: dict[str, str] = {}
+
+    default_sources = sources if sources else (TUTTI_NOMI_NOTI,)
+    for src in default_sources:
+        if not src:
+            continue
+        for key, value in src.items():
+            k, v = str(key).strip(), str(value).strip()
+            if "." in k or (k.isupper() and len(k) <= 6 and " " not in k):
+                ticker, name = k.upper(), v
+            else:
+                ticker, name = v.upper(), k
+            if ticker and name:
+                catalog.setdefault(ticker, name)
+
+    alias_file = Path(custom_aliases_path)
+    if alias_file.exists():
+        try:
+            extra = json.loads(alias_file.read_text(encoding="utf-8"))
+            for name, ticker in extra.items():
+                if name and ticker:
+                    catalog[str(ticker).strip().upper()] = str(name).strip()
+        except Exception:
+            pass
+
+    items = [
+        (ticker, name, normalize_ticker_text(f"{name} {ticker}"))
+        for ticker, name in catalog.items()
+    ]
+    items.sort(key=lambda x: x[1].lower())
+    return items
+
+
+def search_tickers(
+    query: str,
+    catalog: list[tuple[str, str, str]],
+    limit: int = 25,
+) -> list[tuple[str, str]]:
+    """Cerca un titolo per nome esteso (anche parziale o disordinato) e restituisce (ticker, nome)."""
+    q = normalize_ticker_text(query)
+    if not q:
+        return [(t, n) for t, n, _ in catalog[:limit]]
+
+    tokens = q.split()
+    scored: list[tuple[int, str, str]] = []
+
+    for ticker, name, norm in catalog:
+        norm_name = normalize_ticker_text(name)
+        if q == norm_name or q == ticker.lower():
+            score = 100
+        elif norm_name.startswith(q) or ticker.lower().startswith(q):
+            score = 80
+        elif all(tok in norm for tok in tokens):
+            score = 60
+        else:
+            continue
+        scored.append((score, ticker, name))
+
+    scored.sort(key=lambda x: (-x[0], x[2].lower()))
+    return [(t, n) for _, t, n in scored[:limit]]
+
+
+def save_custom_alias(
+    name: str,
+    ticker: str,
+    custom_aliases_path: str = "custom_tickers.json",
+) -> None:
+    """Salva un alias locale nome -> ticker su file JSON."""
+    alias_file = Path(custom_aliases_path)
+    data: dict[str, str] = {}
+    if alias_file.exists():
+        try:
+            data = json.loads(alias_file.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    data[str(name).strip()] = str(ticker).strip().upper()
+    alias_file.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )

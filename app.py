@@ -162,6 +162,16 @@ def parse_tickers(raw_text: str) -> list[str]:
     return clean
 
 
+def _norm_lookup(text: str) -> str:
+    txt = str(text or "").lower().strip()
+    txt = re.sub(
+        r"\b(s\.?p\.?a\.?|s\.?r\.?l\.?|n\.?v\.?|inc\.?|corp\.?|ltd\.?|plc|etf|ucits)\b",
+        " ",
+        txt,
+    )
+    return re.sub(r"\s+", " ", txt).strip()
+
+
 # --- SYNC CLOUD (GOOGLE APPS SCRIPT + NOME/ID PORTAFOGLIO) ---
 def _sync_url() -> str:
     try:
@@ -434,6 +444,59 @@ def get_cac40_tickers() -> list[str]:
     """Restituisce l'elenco dei ticker del CAC 40."""
     mapping = get_cac40_names_and_tickers()
     return sorted(list(mapping.keys())) if mapping else sorted(list(CAC40_BASE.keys()))
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_searchable_ticker_catalog(include_sp500: bool = True) -> list[tuple[str, str]]:
+    """Restituisce coppie (ticker, nome) ordinate per nome."""
+    catalog: dict[str, str] = {}
+
+    sources = [
+        ETF_PRINCIPALI,
+        NOMI_FTSE_MIB,
+        CAC40_BASE,
+        get_cac40_names_and_tickers(),
+        TUTTI_NOMI_NOTI,
+    ]
+    if include_sp500:
+        sources.append(get_sp500_names_and_tickers())
+
+    for src in sources:
+        if not src:
+            continue
+        for k, v in src.items():
+            ticker = str(k).strip().upper()
+            name = str(v).strip()
+            if ticker and name:
+                catalog.setdefault(ticker, name)
+
+    return sorted(catalog.items(), key=lambda x: x[1].lower())
+
+
+def search_catalog_by_name(
+    query: str,
+    catalog: list[tuple[str, str]],
+    limit: int = 25,
+) -> list[tuple[str, str]]:
+    q = _norm_lookup(query)
+    if not q:
+        return catalog[:limit]
+    tokens = q.split()
+    scored: list[tuple[int, str, str]] = []
+    for ticker, name in catalog:
+        hay = _norm_lookup(f"{name} {ticker}")
+        norm_name = _norm_lookup(name)
+        if q == norm_name or q == ticker.lower():
+            score = 100
+        elif norm_name.startswith(q) or ticker.lower().startswith(q):
+            score = 80
+        elif all(tok in hay for tok in tokens):
+            score = 60
+        else:
+            continue
+        scored.append((score, ticker, name))
+    scored.sort(key=lambda x: (-x[0], x[2].lower()))
+    return [(t, n) for _, t, n in scored[:limit]]
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -1573,6 +1636,29 @@ def render_asset_tab(
                 help="Si aggiorna automaticamente al cambio paniere; puoi anche modificarlo o ridurlo a mano prima di avviare l'analisi.",
             )
 
+            catalog = get_searchable_ticker_catalog(include_sp500=allow_market_baskets)
+            q_name = st.text_input(
+                "Cerca per nome esteso",
+                placeholder="Es. Ferrari, Intesa, LVMH, Vanguard...",
+                key=f"{section_key}_name_search",
+            )
+            matches = search_catalog_by_name(q_name, catalog)
+            label_to_ticker = {f"{name} — {ticker}": ticker for ticker, name in matches}
+            picked_labels = st.multiselect(
+                "Aggiungi titoli trovati",
+                options=list(label_to_ticker.keys()),
+                key=f"{section_key}_name_picks",
+            )
+            if picked_labels and st.button(
+                "Aggiungi all'elenco ticker",
+                key=f"{section_key}_add_picked",
+            ):
+                current = parse_tickers(st.session_state.get(tickers_key, ""))
+                added = [label_to_ticker[lbl] for lbl in picked_labels]
+                merged = list(dict.fromkeys(current + added))
+                st.session_state[tickers_key] = ", ".join(merged)
+                st.rerun()
+
         sp500_bench_key = f"{section_key}_sp500_bench"
         include_sp500_bench = True
         if allow_market_baskets:
@@ -1943,6 +2029,24 @@ def render_sell_portfolio_tab():
                 if added:
                     set_sell_watchlist(watchlist + added, sync_url=True)
                     st.rerun()
+
+        sell_catalog = get_searchable_ticker_catalog(include_sp500=True)
+        sell_q = st.text_input(
+            "Cerca posizione per nome esteso",
+            placeholder="Es. Intesa, Eni, Ferrari, LVMH...",
+            key="sell_name_search",
+        )
+        sell_matches = search_catalog_by_name(sell_q, sell_catalog)
+        sell_label_to_ticker = {f"{name} — {ticker}": ticker for ticker, name in sell_matches}
+        sell_picks = st.multiselect(
+            "Seleziona titoli da aggiungere al portafoglio",
+            options=list(sell_label_to_ticker.keys()),
+            key="sell_name_picks",
+        )
+        if sell_picks and st.button("Aggiungi selezionati", key="sell_add_picked_btn"):
+            added = [sell_label_to_ticker[lbl] for lbl in sell_picks]
+            set_sell_watchlist(watchlist + added, sync_url=True)
+            st.rerun()
 
         active_pid = get_portfolio_id()
         unsynced = (
