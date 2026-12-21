@@ -5,7 +5,6 @@ import json
 import re
 import secrets
 import string
-import time
 from urllib.parse import quote
 
 import altair as alt
@@ -502,61 +501,42 @@ def _safe_pos_float(val) -> float | None:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con retry e cache 24h."""
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
-    def _empty_payload() -> dict:
-        return {
-            "QuoteType": "",
-            "Settore": "N/D",
-            "PE": None,
-            "PB": None,
-            "TargetPrice": None,
-            "EPS": None,
-            "BVPS": None,
-        }
-
     def _fetch_one(sym: str) -> tuple[str, dict]:
-        for attempt in range(2):
-            try:
-                ticker_obj = yf.Ticker(sym)
-                info = ticker_obj.info or {}
-                quote_type = str(info.get("quoteType") or "").strip().upper()
-                sector = str(info.get("sector") or "").strip()
-                if not sector and quote_type:
-                    sector = quote_type
+        try:
+            info = yf.Ticker(sym).info or {}
+            quote_type = str(info.get("quoteType") or "").strip().upper()
+            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
+            pe = _safe_pos_float(info.get("trailingPE"))
+            fwd_pe = _safe_pos_float(info.get("forwardPE"))
+            pb = _safe_pos_float(info.get("priceToBook"))
+            target_mean = _safe_pos_float(info.get("targetMeanPrice"))
+            eps = _safe_pos_float(info.get("trailingEps"))
+            bvps = _safe_pos_float(info.get("bookValue"))
+            return sym, {
+                "QuoteType": quote_type,
+                "Settore": sector if sector else "N/D",
+                "PE": pe if pe is not None else fwd_pe,
+                "PB": pb,
+                "TargetPrice": target_mean,
+                "EPS": eps,
+                "BVPS": bvps,
+            }
+        except Exception:
+            return sym, {
+                "QuoteType": "",
+                "Settore": "N/D",
+                "PE": None,
+                "PB": None,
+                "TargetPrice": None,
+                "EPS": None,
+                "BVPS": None,
+            }
 
-                pe = _safe_pos_float(info.get("trailingPE"))
-                fwd_pe = _safe_pos_float(info.get("forwardPE"))
-                pb = _safe_pos_float(info.get("priceToBook"))
-                target_mean = _safe_pos_float(info.get("targetMeanPrice"))
-                eps = _safe_pos_float(info.get("trailingEps"))
-                bvps = _safe_pos_float(info.get("bookValue"))
-
-                has_any_data = any(
-                    x is not None for x in (pe, fwd_pe, pb, target_mean, eps, bvps)
-                ) or bool(sector)
-
-                if has_any_data:
-                    return sym, {
-                        "QuoteType": quote_type,
-                        "Settore": sector if sector else "N/D",
-                        "PE": pe if pe is not None else fwd_pe,
-                        "PB": pb,
-                        "TargetPrice": target_mean,
-                        "EPS": eps,
-                        "BVPS": bvps,
-                    }
-            except Exception:
-                pass
-
-            if attempt == 0:
-                time.sleep(0.6)
-
-        return sym, _empty_payload()
-
-    max_workers = min(3, max(1, len(tickers)))
+    max_workers = min(8, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
@@ -607,7 +587,7 @@ def enrich_with_fair_value(
     - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 24h).
     - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
     """
-    out = df_res.reset_index(drop=True).copy()
+    out = df_res.copy()
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
     snap = fetch_valuation_snapshot(tickers)
 
@@ -644,15 +624,8 @@ def enrich_with_fair_value(
         benchmark_maps["FTSE MIB"] = _index_medians_by_sector(tuple(FTSE_MIB_TICKERS))
     if "CAC 40" in needed_markets:
         benchmark_maps["CAC 40"] = _index_medians_by_sector(tuple(get_cac40_tickers()))
-    if include_sp500_benchmark and (
-        "S&P 500" in needed_markets
-        or "USA" in needed_markets
-        or "Portafoglio" in needed_markets
-    ):
-        sp500_meds = _index_medians_by_sector(tuple(get_sp500_tickers()))
-        for mkt_key in ("S&P 500", "USA", "Portafoglio"):
-            if mkt_key in needed_markets:
-                benchmark_maps[mkt_key] = sp500_meds
+    if include_sp500_benchmark and "S&P 500" in needed_markets:
+        benchmark_maps["S&P 500"] = _index_medians_by_sector(tuple(get_sp500_tickers()))
 
     pe_sec_out, pb_sec_out = [], []
     for idx, row in out.iterrows():
@@ -1212,21 +1185,6 @@ def render_valuation_box(
         st.caption(
             f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
         )
-
-        with st.expander("Debug Fair Value", expanded=False):
-            st.json({
-                "ticker": selected_ticker,
-                "mercato": mercato,
-                "settore": settore,
-                "prezzo": detail_row.get("Prezzo"),
-                "pe": None if pd.isna(pe) else float(pe),
-                "pe_settore": None if pd.isna(pe_sec) else float(pe_sec),
-                "pb": None if pd.isna(pb) else float(pb),
-                "pb_settore": None if pd.isna(pb_sec) else float(pb_sec),
-                "fair_value": None if pd.isna(fv) else float(fv),
-                "scost_fv_pct": None if pd.isna(scost) else float(scost),
-                "include_sp500_benchmark": bool(include_sp500_benchmark),
-            })
 
 
 def render_price_and_analogs_detail(
@@ -1797,7 +1755,6 @@ def render_asset_tab(
         cols_display = [
             "Ticker",
             "Azienda",
-            "Settore",
             "Mercato",
             "Sintesi",
             "Profilo Rischio",
@@ -1813,7 +1770,6 @@ def render_asset_tab(
         column_config = {
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
             "Azienda": st.column_config.TextColumn("Nome / Azienda", width="medium"),
-            "Settore": st.column_config.TextColumn("Settore", width="medium"),
             "Mercato": st.column_config.TextColumn("Mercato", width="small"),
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
@@ -2142,7 +2098,6 @@ def render_sell_portfolio_tab():
     cols_sell = [
         "Ticker",
         "Azienda",
-        "Settore",
         "Alert Uscita",
         "Bias",
         "Prezzo",
@@ -2155,7 +2110,6 @@ def render_sell_portfolio_tab():
     sell_event = st.dataframe(
         df_sell[cols_sell],
         column_config={
-            "Settore": st.column_config.TextColumn("Settore", width="medium"),
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
