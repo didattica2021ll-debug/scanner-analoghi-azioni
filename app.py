@@ -709,6 +709,61 @@ def enrich_with_fair_value(
     return out.drop(columns=["_QuoteType", "_TargetPrice", "_EPS", "_BVPS"])
 
 
+def prepare_scan_dataframe(
+    raw_results: list[dict],
+    include_sp500_benchmark: bool = True,
+) -> pd.DataFrame:
+    """Normalizza schema e calcola Fair Value con lo stesso pipeline per tutte le schede."""
+    df_res = ensure_result_schema(pd.DataFrame(raw_results))
+    return enrich_with_fair_value(
+        df_res,
+        include_sp500_benchmark=include_sp500_benchmark,
+    )
+
+
+def _store_in_shared_scan_cache(
+    df_enriched: pd.DataFrame,
+    period: str,
+    k: int,
+    horizon: int,
+    target_ret: float,
+) -> None:
+    """Salva in sessione le righe arricchite per riallineare Sell ai dati di Azioni/ETF."""
+    cache = st.session_state.setdefault("shared_scan_rows", {})
+    meta = (str(period), int(k), int(horizon), float(target_ret))
+    for _, row in df_enriched.iterrows():
+        t = str(row.get("Ticker", "")).strip().upper()
+        if not t:
+            continue
+        cache[t] = {
+            "meta": meta,
+            "row": row.to_dict(),
+        }
+
+
+def _get_shared_scan_row(
+    ticker: str,
+    period: str,
+    k: int,
+    horizon: int,
+    target_ret: float,
+    allow_any_params_fallback: bool = True,
+) -> dict | None:
+    cache = st.session_state.get("shared_scan_rows", {})
+    entry = cache.get(str(ticker).strip().upper())
+    if not entry:
+        return None
+    meta = (str(period), int(k), int(horizon), float(target_ret))
+    if entry.get("meta") == meta:
+        return dict(entry["row"])
+    if allow_any_params_fallback:
+        # Riutilizza almeno dati fondamentali/Mercato/Settore/Fair Value se i parametri kNN differiscono
+        row_copy = dict(entry["row"])
+        row_copy["_from_different_knn_params"] = True
+        return row_copy
+    return None
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
     """Scarica la serie storica dei prezzi di chiusura per il grafico di dettaglio."""
@@ -1616,11 +1671,17 @@ def render_asset_tab(
             st.warning("Nessun risultato valido trovato per i ticker e il periodo selezionati.")
             return
 
-        df_res = ensure_result_schema(pd.DataFrame(raw_results))
         sp500_bench_active = bool(cfg.get("sp500_bench", True))
-        df_res = enrich_with_fair_value(
-            df_res,
+        df_res = prepare_scan_dataframe(
+            raw_results,
             include_sp500_benchmark=sp500_bench_active,
+        )
+        _store_in_shared_scan_cache(
+            df_res,
+            period=cfg["period"],
+            k=cfg["k"],
+            horizon=cfg["horizon"],
+            target_ret=cfg["target_ret"],
         )
 
         h_active = int(cfg["horizon"])
@@ -1836,7 +1897,7 @@ def _bias_label(row: pd.Series) -> str:
 
 
 def render_sell_portfolio_tab():
-    """Scheda Sell / Portafoglio: sync cloud via nome/ID e monitoraggio rischio."""
+    """Scheda Sell / Portafoglio: sync cloud via nome/ID e monitoraggio rischio allineato ad Azioni."""
     st.caption(
         "Usa un nome portafoglio per sincronizzare la lista tra PC e telefono (anche per altri utenti, "
         "senza condividere il file Google). Nessun login: non usare per dati sensibili."
@@ -2012,24 +2073,59 @@ def render_sell_portfolio_tab():
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
         )
 
-    raw_results = run_full_scan(
-        tuple(watchlist),
-        period=period,
-        k=k_neighbors,
-        horizon_days=horizon_days,
-        target_ret_pct=target_ret_pct,
-        default_category="Portafoglio",
-    )
+    # Allineamento ad Azioni: usa il mercato risolto (non "Portafoglio") e riutilizza la cache condivisa
+    # quando i parametri kNN coincidono; altrimenti ricalcola solo i ticker mancanti.
+    markets_resolved = resolve_markets(tuple(watchlist), default_category="Azioni")
+    exact_rows: list[dict] = []
+    missing_for_scan: list[str] = []
 
-    if not raw_results:
+    for t in watchlist:
+        cached = _get_shared_scan_row(
+            t,
+            period=period,
+            k=k_neighbors,
+            horizon=horizon_days,
+            target_ret=target_ret_pct,
+            allow_any_params_fallback=False,
+        )
+        if cached is not None:
+            exact_rows.append(cached)
+        else:
+            missing_for_scan.append(t)
+
+    scanned_rows: list[dict] = []
+    if missing_for_scan:
+        scanned_rows = run_full_scan(
+            tuple(missing_for_scan),
+            period=period,
+            k=k_neighbors,
+            horizon_days=horizon_days,
+            target_ret_pct=target_ret_pct,
+            default_category="Azioni",
+        )
+
+    merged_rows = exact_rows + scanned_rows
+    if not merged_rows:
         st.warning("Impossibile calcolare le metriche per i ticker in portafoglio.")
         return
 
-    df_sell = ensure_result_schema(pd.DataFrame(raw_results))
+    df_sell = ensure_result_schema(pd.DataFrame(merged_rows))
+    # Riallinea Mercato al mercato reale risolto (es. FTSE MIB, CAC 40, S&P 500, ETF)
+    df_sell["Mercato"] = df_sell["Ticker"].map(
+        lambda x: markets_resolved.get(str(x).upper(), detect_market(str(x).upper()))
+    )
+
     sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
     df_sell = enrich_with_fair_value(
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
+    )
+    _store_in_shared_scan_cache(
+        df_sell,
+        period=period,
+        k=k_neighbors,
+        horizon=horizon_days,
+        target_ret=target_ret_pct,
     )
 
     med_col = f"Rend. Mediano {horizon_days}gg"
@@ -2098,6 +2194,7 @@ def render_sell_portfolio_tab():
     cols_sell = [
         "Ticker",
         "Azienda",
+        "Mercato",
         "Alert Uscita",
         "Bias",
         "Prezzo",
@@ -2110,6 +2207,7 @@ def render_sell_portfolio_tab():
     sell_event = st.dataframe(
         df_sell[cols_sell],
         column_config={
+            "Mercato": st.column_config.TextColumn("Mercato", width="small"),
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
