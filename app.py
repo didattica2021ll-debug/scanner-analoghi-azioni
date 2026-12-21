@@ -587,7 +587,7 @@ def enrich_with_fair_value(
     - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 24h).
     - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
     """
-    out = df_res.copy()
+    out = df_res.reset_index(drop=True).copy()
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
     snap = fetch_valuation_snapshot(tickers)
 
@@ -624,8 +624,15 @@ def enrich_with_fair_value(
         benchmark_maps["FTSE MIB"] = _index_medians_by_sector(tuple(FTSE_MIB_TICKERS))
     if "CAC 40" in needed_markets:
         benchmark_maps["CAC 40"] = _index_medians_by_sector(tuple(get_cac40_tickers()))
-    if include_sp500_benchmark and "S&P 500" in needed_markets:
-        benchmark_maps["S&P 500"] = _index_medians_by_sector(tuple(get_sp500_tickers()))
+    if include_sp500_benchmark and (
+        "S&P 500" in needed_markets
+        or "USA" in needed_markets
+        or "Portafoglio" in needed_markets
+    ):
+        sp500_meds = _index_medians_by_sector(tuple(get_sp500_tickers()))
+        for mkt_key in ("S&P 500", "USA", "Portafoglio"):
+            if mkt_key in needed_markets:
+                benchmark_maps[mkt_key] = sp500_meds
 
     pe_sec_out, pb_sec_out = [], []
     for idx, row in out.iterrows():
@@ -1185,6 +1192,21 @@ def render_valuation_box(
         st.caption(
             f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
         )
+
+        with st.expander("Debug Fair Value", expanded=False):
+            st.json({
+                "ticker": selected_ticker,
+                "mercato": mercato,
+                "settore": settore,
+                "prezzo": detail_row.get("Prezzo"),
+                "pe": None if pd.isna(pe) else float(pe),
+                "pe_settore": None if pd.isna(pe_sec) else float(pe_sec),
+                "pb": None if pd.isna(pb) else float(pb),
+                "pb_settore": None if pd.isna(pb_sec) else float(pb_sec),
+                "fair_value": None if pd.isna(fv) else float(fv),
+                "scost_fv_pct": None if pd.isna(scost) else float(scost),
+                "include_sp500_benchmark": bool(include_sp500_benchmark),
+            })
 
 
 def render_price_and_analogs_detail(
@@ -1755,6 +1777,7 @@ def render_asset_tab(
         cols_display = [
             "Ticker",
             "Azienda",
+            "Settore",
             "Mercato",
             "Sintesi",
             "Profilo Rischio",
@@ -1770,6 +1793,7 @@ def render_asset_tab(
         column_config = {
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
             "Azienda": st.column_config.TextColumn("Nome / Azienda", width="medium"),
+            "Settore": st.column_config.TextColumn("Settore", width="medium"),
             "Mercato": st.column_config.TextColumn("Mercato", width="small"),
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
@@ -2098,6 +2122,7 @@ def render_sell_portfolio_tab():
     cols_sell = [
         "Ticker",
         "Azienda",
+        "Settore",
         "Alert Uscita",
         "Bias",
         "Prezzo",
@@ -2110,6 +2135,7 @@ def render_sell_portfolio_tab():
     sell_event = st.dataframe(
         df_sell[cols_sell],
         column_config={
+            "Settore": st.column_config.TextColumn("Settore", width="medium"),
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
