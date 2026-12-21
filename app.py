@@ -756,6 +756,10 @@ def enrich_with_fair_value(
         pb = _safe_pos_float(row.get("P/B"))
         pe_sec = _safe_pos_float(row.get("P/E Settore"))
         pb_sec = _safe_pos_float(row.get("P/B Settore"))
+        if pe_sec is None:
+            pe_sec = _safe_pos_float(local_pe_med.iloc[idx])
+        if pb_sec is None:
+            pb_sec = _safe_pos_float(local_pb_med.iloc[idx])
         target_p = _safe_pos_float(row.get("_TargetPrice"))
         eps = _safe_pos_float(row.get("_EPS"))
         bvps = _safe_pos_float(row.get("_BVPS"))
@@ -2141,18 +2145,34 @@ def render_sell_portfolio_tab():
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
         )
 
-    raw_results = run_full_scan(
-        tuple(watchlist),
-        period=period,
-        k=k_neighbors,
-        horizon_days=horizon_days,
-        target_ret_pct=target_ret_pct,
-        default_category="Portafoglio",
-    )
+    try:
+        raw_results = run_full_scan(
+            tuple(watchlist),
+            period=period,
+            k=k_neighbors,
+            horizon_days=horizon_days,
+            target_ret_pct=target_ret_pct,
+            default_category="Portafoglio",
+        )
+    except Exception as exc:
+        st.error(f"Errore durante l'analisi del portafoglio: {exc}")
+        return
 
     if not raw_results:
-        st.warning("Impossibile calcolare le metriche per i ticker in portafoglio.")
+        st.warning(
+            f"Nessun risultato valido per i ticker in portafoglio ({', '.join(watchlist)}) "
+            f"con storico '{period}' e orizzonte {horizon_days}gg. "
+            "Prova a cambiare periodo (es. 5y) o a verificare i ticker in 'Gestisci posizioni'."
+        )
         return
+
+    analyzed_tickers = {str(r.get("Ticker", "")).upper() for r in raw_results}
+    missing_tickers = [t for t in watchlist if t.upper() not in analyzed_tickers]
+    if missing_tickers:
+        st.info(
+            "Ticker esclusi per dati insufficienti o non trovati su Yahoo Finance: "
+            + ", ".join(missing_tickers)
+        )
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
     sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
