@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import string
+import time
 from urllib.parse import quote
 
 import altair as alt
@@ -562,50 +563,74 @@ def _safe_pos_float(val) -> float | None:
     return None
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
-    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
-    out: dict[str, dict] = {}
-
-    def _fetch_one(sym: str) -> tuple[str, dict]:
+def _fetch_single_valuation_info(sym: str) -> dict:
+    empty = {
+        "QuoteType": "",
+        "Settore": "N/D",
+        "PE": None,
+        "PB": None,
+        "TargetPrice": None,
+        "EPS": None,
+        "BVPS": None,
+    }
+    for attempt in range(2):
         try:
             info = yf.Ticker(sym).info or {}
             quote_type = str(info.get("quoteType") or "").strip().upper()
-            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
+            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip() or "N/D"
             pe = _safe_pos_float(info.get("trailingPE"))
             fwd_pe = _safe_pos_float(info.get("forwardPE"))
             pb = _safe_pos_float(info.get("priceToBook"))
             target_mean = _safe_pos_float(info.get("targetMeanPrice"))
             eps = _safe_pos_float(info.get("trailingEps"))
             bvps = _safe_pos_float(info.get("bookValue"))
-            return sym, {
+
+            payload = {
                 "QuoteType": quote_type,
-                "Settore": sector if sector else "N/D",
+                "Settore": sector,
                 "PE": pe if pe is not None else fwd_pe,
                 "PB": pb,
                 "TargetPrice": target_mean,
                 "EPS": eps,
                 "BVPS": bvps,
             }
+            has_data = sector != "N/D" or any(
+                payload[k] is not None for k in ("PE", "PB", "TargetPrice", "EPS", "BVPS")
+            )
+            if has_data or attempt == 1:
+                return payload
         except Exception:
-            return sym, {
-                "QuoteType": "",
-                "Settore": "N/D",
-                "PE": None,
-                "PB": None,
-                "TargetPrice": None,
-                "EPS": None,
-                "BVPS": None,
-            }
+            pass
+        time.sleep(0.4 * (attempt + 1))
+    return empty
 
-    max_workers = min(8, max(1, len(tickers)))
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _fetch_valuation_cached_ok(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Cache di 24h solo per i ticker che hanno restituito dati fondamentali validi."""
+    out: dict[str, dict] = {}
+    max_workers = min(4, max(1, len(tickers_tuple)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [pool.submit(_fetch_one, t) for t in tickers]
+        futures = {pool.submit(_fetch_single_valuation_info, t): t for t in tickers_tuple}
         for fut in as_completed(futures):
-            sym, payload = fut.result()
-            out[sym] = payload
+            sym = futures[fut]
+            payload = fut.result()
+            has_data = payload.get("Settore", "N/D") != "N/D" or any(
+                payload.get(k) is not None for k in ("PE", "PB", "TargetPrice", "EPS", "BVPS")
+            )
+            if has_data:
+                out[sym] = payload
+    return out
 
+
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso senza bloccare in cache gli N/D."""
+    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
+    cached = _fetch_valuation_cached_ok(tickers)
+    out = dict(cached)
+    missing = [t for t in tickers if t not in out]
+    for sym in missing:
+        out[sym] = _fetch_single_valuation_info(sym)
     return out
 
 
