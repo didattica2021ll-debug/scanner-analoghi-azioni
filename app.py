@@ -957,13 +957,14 @@ def compute_trend_regime_from_df(price_df: pd.DataFrame | None) -> dict:
     has_sma200 = len(s) >= 200
     sma200_last = float(s.rolling(200).mean().iloc[-1]) if has_sma200 else None
 
-    below_50_falling = (last_p < sma50_last) and (slope_10 < 0.0)
-    below_200_stressed = (sma200_last is not None) and (last_p < sma200_last) and (dd60 <= -15.0)
+    # Tolleranza anti-rumore: evita falsi breakdown su micro-violazioni della SMA50
+    below_50_falling = (gap50 <= -1.5) and (slope_10 <= -0.25)
+    below_200_stressed = (sma200_last is not None) and (last_p < sma200_last * 0.98) and (dd60 <= -15.0)
     breakdown = bool(below_50_falling or below_200_stressed)
 
     if breakdown:
         regime = "Breakdown"
-    elif (last_p >= sma50_last) and (slope_10 >= 0.0) and (sma200_last is None or last_p >= sma200_last):
+    elif (gap50 >= -0.5) and (slope_10 >= -0.15) and (sma200_last is None or last_p >= sma200_last * 0.98):
         regime = "Rialzista"
     else:
         regime = "Neutro"
@@ -2153,10 +2154,12 @@ def render_asset_tab(
 def _bias_label(row: pd.Series) -> str:
     med = float(row.get("Rend. Mediano", 0.0))
     p10 = float(row.get("Rischio P10", 0.0))
+    is_breakdown = bool(row.get("Trend Breakdown", False))
+    dd60 = float(row.get("Drawdown 60gg (%)", 0.0))
     if med < -1.5 or p10 < -18.0:
         return "Ribassista"
     if med > 1.5 and p10 > -12.0:
-        return "Rialzista"
+        return "Neutro" if (is_breakdown and dd60 <= -12.0) else "Rialzista"
     return "Neutro"
 
 
