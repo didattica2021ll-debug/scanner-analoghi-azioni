@@ -5,7 +5,6 @@ import json
 import re
 import secrets
 import string
-import time
 from urllib.parse import quote
 
 import altair as alt
@@ -500,28 +499,14 @@ def _safe_pos_float(val) -> float | None:
     return None
 
 
-def _is_empty_valuation_payload(payload: dict) -> bool:
-    return (
-        str(payload.get("Settore", "N/D")) == "N/D"
-        and payload.get("PE") is None
-        and payload.get("PB") is None
-        and payload.get("TargetPrice") is None
-        and payload.get("EPS") is None
-        and payload.get("BVPS") is None
-    )
-
-
-@st.cache_data(ttl=10800, show_spinner=False)
-def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 3h."""
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
-    slow_mode = len(tickers) > 80
 
     def _fetch_one(sym: str) -> tuple[str, dict]:
         try:
-            if slow_mode:
-                time.sleep(0.15)
             info = yf.Ticker(sym).info or {}
             quote_type = str(info.get("quoteType") or "").strip().upper()
             sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
@@ -551,7 +536,7 @@ def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str
                 "BVPS": None,
             }
 
-    max_workers = min(4, max(1, len(tickers)))
+    max_workers = min(8, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
@@ -561,26 +546,8 @@ def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str
     return out
 
 
-def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
-    if not tickers:
-        return {}
-
-    snap = dict(_fetch_valuation_snapshot_cached(tickers))
-    missing = [t for t, p in snap.items() if _is_empty_valuation_payload(p)]
-
-    if missing and len(missing) <= 60:
-        time.sleep(1.5)
-        retry_map = _fetch_valuation_snapshot_cached.__wrapped__(tuple(missing))
-        for sym, payload in retry_map.items():
-            if not _is_empty_valuation_payload(payload):
-                snap[sym] = payload
-
-    return snap
-
-
 def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
-    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 3h via snapshot)."""
+    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 24h via snapshot)."""
     snap = fetch_valuation_snapshot(index_tickers)
     rows = []
     for sym, info in snap.items():
@@ -617,7 +584,7 @@ def enrich_with_fair_value(
 ) -> pd.DataFrame:
     """
     Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
-    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 3h).
+    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 24h).
     - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
     """
     out = df_res.copy()
@@ -1209,9 +1176,9 @@ def render_valuation_box(
         if mercato == "ETF":
             bench_note = "ETF esclusi dal confronto settoriale (Fair Value non applicabile)."
         elif mercato in ("FTSE MIB", "CAC 40"):
-            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 3h)."
+            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 24h)."
         elif mercato == "S&P 500" and include_sp500_benchmark:
-            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 3h)."
+            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 24h)."
         else:
             bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
 
@@ -1607,11 +1574,11 @@ def render_asset_tab(
             )
 
         sp500_bench_key = f"{section_key}_sp500_bench"
-        include_sp500_bench = False
+        include_sp500_bench = True
         if allow_market_baskets:
             include_sp500_bench = st.checkbox(
-                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
-                value=False,
+                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
+                value=True,
                 key=sp500_bench_key,
                 help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona solo se vuoi usare il sottoinsieme corrente per l'S&P 500.",
             )
@@ -1650,7 +1617,7 @@ def render_asset_tab(
             return
 
         df_res = ensure_result_schema(pd.DataFrame(raw_results))
-        sp500_bench_active = bool(cfg.get("sp500_bench", False))
+        sp500_bench_active = bool(cfg.get("sp500_bench", True))
         df_res = enrich_with_fair_value(
             df_res,
             include_sp500_benchmark=sp500_bench_active,
@@ -2039,8 +2006,8 @@ def render_sell_portfolio_tab():
             k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
         include_sp500_sell = st.checkbox(
-            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
-            value=False,
+            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
+            value=True,
             key="sell_sp500_bench",
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
         )
@@ -2059,7 +2026,7 @@ def render_sell_portfolio_tab():
         return
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
-    sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", False))
+    sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
     df_sell = enrich_with_fair_value(
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
