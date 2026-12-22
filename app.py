@@ -2182,4 +2182,3 @@ with tab_etf:
 
 with tab_sell:
     render_sell_portfolio_tab()
-```[cite: 5]
