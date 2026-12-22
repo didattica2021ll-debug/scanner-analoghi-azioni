@@ -373,7 +373,6 @@ if _init_pid and _sync_url() and st.session_state.get("_cloud_loaded_id") != _in
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_sp500_names_and_tickers() -> dict[str, str]:
-    """Recupera ticker e nome esteso dei componenti S&P 500 da Wikipedia."""
     try:
         url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
         headers = {
@@ -396,7 +395,6 @@ def get_sp500_names_and_tickers() -> dict[str, str]:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_sp500_tickers() -> list[str]:
-    """Recupera l'elenco aggiornato dei componenti S&P 500 da Wikipedia."""
     mapping = get_sp500_names_and_tickers()
     if len(mapping) > 50:
         return sorted(list(mapping.keys()))
@@ -406,7 +404,6 @@ def get_sp500_tickers() -> list[str]:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_cac40_names_and_tickers() -> dict[str, str]:
-    """Recupera ticker e nome esteso dei componenti CAC 40 da Wikipedia, con fallback locale."""
     try:
         url = "https://en.wikipedia.org/wiki/CAC_40"
         headers = {
@@ -437,14 +434,12 @@ def get_cac40_names_and_tickers() -> dict[str, str]:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_cac40_tickers() -> list[str]:
-    """Restituisce l'elenco dei ticker del CAC 40."""
     mapping = get_cac40_names_and_tickers()
     return sorted(list(mapping.keys())) if mapping else sorted(list(CAC40_BASE.keys()))
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
-    """Restituisce il nome esteso per ciascun ticker usando dizionari noti e fallback yfinance."""
     known_names: dict[str, str] = {}
     known_names.update(TUTTI_NOMI_NOTI)
     known_names.update(CAC40_BASE)
@@ -473,7 +468,6 @@ def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> dict[str, str]:
-    """Associa a ciascun ticker il mercato/paniere di riferimento in modo discreto."""
     sp500 = set(get_sp500_names_and_tickers().keys())
     cac40 = set(get_cac40_names_and_tickers().keys()) | set(CAC40_BASE.keys())
 
@@ -507,7 +501,6 @@ def _safe_pos_float(val) -> float | None:
 
 @st.cache_data(ttl=10800, show_spinner=False)
 def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 3h."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
@@ -553,7 +546,6 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
 
 
 def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
-    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 3h via snapshot)."""
     snap = fetch_valuation_snapshot(index_tickers)
     rows = []
     for sym, info in snap.items():
@@ -588,11 +580,6 @@ def enrich_with_fair_value(
     df_res: pd.DataFrame,
     include_sp500_benchmark: bool = True,
 ) -> pd.DataFrame:
-    """
-    Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
-    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 3h).
-    - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
-    """
     out = df_res.copy()
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
     snap = fetch_valuation_snapshot(tickers)
@@ -717,7 +704,6 @@ def enrich_with_fair_value(
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
-    """Scarica la serie storica dei prezzi di chiusura per il grafico di dettaglio."""
     try:
         df = yf.download(
             tickers=ticker,
@@ -768,7 +754,6 @@ def build_seasonal_window_table(
     window_days: int = 15,
     ref_date: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """Tabella della finestra [-window_days, +window_days] intorno alla data di consultazione negli anni passati."""
     if price_df is None or price_df.empty:
         return pd.DataFrame()
 
@@ -836,7 +821,6 @@ def run_full_scan(
     target_ret_pct: float,
     default_category: str,
 ) -> list[dict]:
-    """Esegue la scansione a blocchi di 50 titoli con cache di 1 ora."""
     tickers = list(tickers_tuple)
     names_map = resolve_company_names(tickers_tuple)
     markets_map = resolve_markets(tickers_tuple, default_category)
@@ -875,7 +859,6 @@ def run_full_scan(
 
 
 def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
-    """Garantisce la presenza e la coerenza delle colonne attese in df_res."""
     out = df.copy()
 
     if "Mercato" not in out.columns:
@@ -926,7 +909,6 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
 
 # --- REGIME TREND BREAKDOWN (SMA50/SMA200 + PENDENZA + DRAWDOWN) ---
 def compute_trend_regime_from_df(price_df: pd.DataFrame | None) -> dict:
-    """Calcola regime strutturale (SMA50/SMA200, pendenza SMA50 e drawdown a 60 sedute)."""
     empty = {
         "Regime Trend": "N/D",
         "Drawdown 60gg (%)": 0.0,
@@ -962,8 +944,19 @@ def compute_trend_regime_from_df(price_df: pd.DataFrame | None) -> dict:
     below_200_stressed = (sma200_last is not None) and (last_p < sma200_last * 0.98) and (dd60 <= -15.0)
     breakdown = bool(below_50_falling or below_200_stressed)
 
+    max60_prev = float(win60.iloc[:-1].max()) if len(win60) >= 2 else max60
+    breakout_up = (
+        (not breakdown)
+        and (gap50 >= 2.0)
+        and (slope_10 >= 0.20)
+        and (max60_prev > 0 and last_p >= max60_prev * 0.995)
+        and (sma200_last is None or last_p >= sma200_last)
+    )
+
     if breakdown:
         regime = "Breakdown"
+    elif breakout_up:
+        regime = "Breakout"
     elif (gap50 >= -0.5) and (slope_10 >= -0.15) and (sma200_last is None or last_p >= sma200_last * 0.98):
         regime = "Rialzista"
     else:
@@ -977,12 +970,37 @@ def compute_trend_regime_from_df(price_df: pd.DataFrame | None) -> dict:
     }
 
 
+TREND_BADGE_MAP = {
+    "Breakout": "🚀 Breakout",
+    "Rialzista": "📈 Rialzista",
+    "Neutro": "➖ Neutro",
+    "Breakdown": "📉 Breakdown",
+    "N/D": "⚪ N/D",
+}
+
+
+def _format_trend_series(series: pd.Series) -> pd.Series:
+    return series.astype(str).map(lambda v: TREND_BADGE_MAP.get(v, v))
+
+
+def _color_trend_cell(val) -> str:
+    s = str(val)
+    if "Breakout" in s:
+        return "color: #22c55e; font-weight: 700;"
+    if "Rialzista" in s:
+        return "color: #4ade80; font-weight: 600;"
+    if "Breakdown" in s:
+        return "color: #f87171; font-weight: 700;"
+    if "Neutro" in s:
+        return "color: #60a5fa;"
+    return "color: #94a3b8;"
+
+
 def apply_trend_regime(
     df: pd.DataFrame,
     period: str = "1y",
     downgrade_sell: bool = False,
 ) -> pd.DataFrame:
-    """Applica il regime di trend breakdown riutilizzando la cache prezzi."""
     out = df.copy()
     if out.empty or "Ticker" not in out.columns:
         return out
@@ -1030,7 +1048,6 @@ def render_fv_table_with_header_help(
     selected_ticker: str,
     detail_row: pd.Series,
 ):
-    """Tabella singola riga con icona circolare '?' cliccabile dentro l'intestazione di ogni colonna."""
     active_cols = [
         (col, label, desc)
         for col, label, desc in FV_COLUMN_SPECS
@@ -1226,7 +1243,6 @@ def render_valuation_box(
     context_df: pd.DataFrame | None = None,
     include_sp500_benchmark: bool = True,
 ):
-    """Mostra Fair Value stimato, confronto P/E e P/B e tabella singola riga con '?' nell'header."""
     settore = str(detail_row.get("Settore", "N/D"))
     mercato = str(detail_row.get("Mercato", ""))
     fv = detail_row.get("Fair Value", np.nan)
@@ -1286,13 +1302,28 @@ def render_price_and_analogs_detail(
     context_df: pd.DataFrame | None = None,
     include_sp500_benchmark: bool = True,
 ):
-    """Renderizza grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
 
+    reg_raw = str(detail_row.get("Regime Trend", "Neutro"))
+    reg_clean = (
+        reg_raw.replace("🚀 ", "")
+        .replace("📈 ", "")
+        .replace("➖ ", "")
+        .replace("📉 ", "")
+        .replace("⚪ ", "")
+        .strip()
+    )
+    reg_badge = TREND_BADGE_MAP.get(reg_clean, reg_raw)
     if bool(detail_row.get("Trend Breakdown", False)):
         st.warning(
-            f"Trend Breakdown attivo ({detail_row.get('Regime Trend', 'Breakdown')} · "
+            f"Trend Breakdown attivo ({reg_badge} · "
+            f"Gap SMA50: {float(detail_row.get('Gap SMA50 (%)', 0.0)):+.2f}% · "
+            f"Drawdown 60gg: {float(detail_row.get('Drawdown 60gg (%)', 0.0)):+.2f}%)."
+        )
+    elif reg_clean == "Breakout":
+        st.success(
+            f"Breakout rialzista ({reg_badge} · "
             f"Gap SMA50: {float(detail_row.get('Gap SMA50 (%)', 0.0)):+.2f}% · "
             f"Drawdown 60gg: {float(detail_row.get('Drawdown 60gg (%)', 0.0)):+.2f}%)."
         )
@@ -1623,7 +1654,6 @@ def render_asset_tab(
     default_category: str,
     allow_market_baskets: bool = False,
 ):
-    """Renderizza una scheda completa (Azioni o ETF)."""
     st.caption(subtitle)
 
     OPZIONI_MERCATI = [
@@ -2031,6 +2061,7 @@ def render_asset_tab(
         }
 
         df_view = df_filtered[cols_display].copy()
+        df_view["Regime Trend"] = _format_trend_series(df_view["Regime Trend"])
         df_view["Sintesi"] = df_view["Sintesi"].map({
             "Favorevole": "🟢 Favorevole",
             "Da valutare": "🟡 Da valutare",
@@ -2061,6 +2092,9 @@ def render_asset_tab(
         styled_view = df_view.style.map(
             _color_signed,
             subset=[mean_col, med_col, p10_col],
+        ).map(
+            _color_trend_cell,
+            subset=["Regime Trend"],
         )
 
         event = st.dataframe(
@@ -2164,7 +2198,6 @@ def _bias_label(row: pd.Series) -> str:
 
 
 def render_sell_portfolio_tab():
-    """Scheda Sell / Portafoglio: sync cloud via nome/ID e monitoraggio rischio."""
     st.caption(
         "Usa un nome portafoglio per sincronizzare la lista tra PC e telefono (anche per altri utenti, "
         "senza condividere il file Google). Nessun login: non usare per dati sensibili."
@@ -2399,6 +2432,7 @@ def render_sell_portfolio_tab():
 
     raw_alerts = [_exit_label(r) for _, r in df_sell.iterrows()]
     df_sell["_alert_rank"] = pd.Series(raw_alerts, index=df_sell.index).map(alert_order).fillna(9)
+    df_sell["Regime Trend"] = _format_trend_series(df_sell["Regime Trend"])
     df_sell["Alert Uscita"] = [alert_badge_map.get(a, a) for a in raw_alerts]
     df_sell["Sintesi"] = [sintesi_badge_map.get(str(s), str(s)) for s in df_sell["Sintesi"]]
     df_sell["Valutazione"] = [val_badge_map.get(str(v), str(v)) for v in df_sell["Valutazione"]]
@@ -2438,8 +2472,13 @@ def render_sell_portfolio_tab():
         "Sintesi",
     ]
 
+    styled_sell = df_sell[cols_sell].style.map(
+        _color_trend_cell,
+        subset=["Regime Trend"],
+    )
+
     sell_event = st.dataframe(
-        df_sell[cols_sell],
+        styled_sell,
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
