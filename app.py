@@ -104,6 +104,12 @@ PRICE_RANGE_MAP = {
     "5 anni": "5y",
 }
 
+STRUCTURE_BADGES = {
+    "Breakdown": ("📉", "Breakdown", "#ef4444", "rgba(239, 68, 68, 0.16)"),
+    "Rialzista": ("📈", "Rialzista", "#22c55e", "rgba(34, 197, 94, 0.16)"),
+    "Neutro": ("➖", "Neutro", "#94a3b8", "rgba(148, 163, 184, 0.16)"),
+}
+
 FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
     (
         "Ticker",
@@ -792,6 +798,56 @@ def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def classify_price_structure(ticker: str) -> str:
+    """Classifica il titolo in Breakdown, Neutro o Rialzista su dati giornalieri (cache 1h)."""
+    df = fetch_price_history(ticker, "1y")
+    if df is None or len(df) < 65:
+        return "Neutro"
+
+    closes = pd.to_numeric(df["Close"], errors="coerce").dropna()
+    if len(closes) < 65:
+        return "Neutro"
+
+    last_p = float(closes.iloc[-1])
+    sma50 = float(closes.tail(50).mean())
+    prev_sma50 = float(closes.iloc[-21:-1].tail(50).mean()) if len(closes) >= 70 else sma50
+    sma200 = float(closes.tail(200).mean()) if len(closes) >= 200 else float(closes.mean())
+    support_60 = float(closes.iloc[-61:-1].min())
+
+    if last_p < support_60 * 0.995 or (last_p < sma200 * 0.97 and sma50 < prev_sma50):
+        return "Breakdown"
+
+    if last_p > sma50 and last_p >= sma200 and sma50 >= prev_sma50:
+        return "Rialzista"
+
+    return "Neutro"
+
+
+def enrich_with_structure(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggiunge la colonna 'Struttura' (Breakdown / Neutro / Rialzista)."""
+    out = df.copy()
+    if "Ticker" not in out.columns or out.empty:
+        out["Struttura"] = "Neutro"
+        return out
+
+    tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
+    max_workers = min(4, max(1, len(tickers)))
+    regime_map: dict[str, str] = {}
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(classify_price_structure, t): t for t in tickers}
+        for fut in as_completed(futures):
+            sym = futures[fut]
+            try:
+                regime_map[sym] = fut.result()
+            except Exception:
+                regime_map[sym] = "Neutro"
+
+    out["Struttura"] = out["Ticker"].astype(str).str.upper().map(regime_map).fillna("Neutro")
+    return out
+
+
 @st.cache_data(ttl=86400, show_spinner=False)
 def fetch_seasonal_history(ticker: str, period: str = "10y") -> pd.DataFrame:
     return fetch_price_history(ticker, period)
@@ -1237,9 +1293,37 @@ def render_price_and_analogs_detail(
     context_df: pd.DataFrame | None = None,
     include_sp500_benchmark: bool = True,
 ):
-    """Renderizza grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
+    """Renderizza badge struttura, grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
+
+    structure_status = str(
+        detail_row.get("Struttura") or classify_price_structure(selected_ticker)
+    )
+    icon, label, fg_color, bg_color = STRUCTURE_BADGES.get(
+        structure_status, STRUCTURE_BADGES["Neutro"]
+    )
+    st.markdown(
+        f"""
+        <div style="
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            border: 1px solid {fg_color};
+            background: {bg_color};
+            color: {fg_color};
+            font-weight: 600;
+            font-size: 0.92rem;
+            margin: 0.2rem 0 0.65rem 0;
+        ">
+            <span style="font-size: 1.05rem;">{icon}</span>
+            <span>Struttura: {label}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     range_col = st.radio(
         "Orizzonte grafico prezzo",
@@ -1743,6 +1827,7 @@ def render_asset_tab(
             df_res,
             include_sp500_benchmark=sp500_bench_active,
         )
+        df_res = enrich_with_structure(df_res)
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -2296,6 +2381,7 @@ def render_sell_portfolio_tab():
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
     )
+    df_sell = enrich_with_structure(df_sell)
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
