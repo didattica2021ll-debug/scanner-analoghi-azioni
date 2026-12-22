@@ -240,13 +240,11 @@ def compute_regime_metrics(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
         is_freefall = (
             (pd.notna(ret_5d) and ret_5d <= -20.0)
             or (neg_streak >= 4 and pd.notna(ret_5d) and ret_5d <= -15.0)
-            or (pd.notna(dd_60d) and pd.notna(vol_ratio) and dd_60d <= -45.0 and vol_ratio >= 1.5)
         )
         is_countertrend = (
             (pd.notna(ret_5d) and ret_5d <= -12.0)
             or (neg_streak >= 3 and pd.notna(ret_5d) and ret_5d <= -8.0)
             or (pd.notna(dd_60d) and pd.notna(vol_ratio) and dd_60d <= -20.0 and vol_ratio >= 1.5)
-            or (pd.notna(dd_60d) and pd.notna(dist_sma20) and dd_60d <= -35.0 and dist_sma20 < 0.0)
         )
 
         if is_freefall:
@@ -1314,11 +1312,14 @@ def render_asset_tab(section_key: str, subtitle: str, default_tickers: list[str]
         col3.metric("Miglior opportunità", df_filtered.iloc[0]["Ticker"] if not df_filtered.empty else "—", f"{df_filtered.iloc[0][prob_col]}%" if not df_filtered.empty else "—")
 
         cols_display = [
-            "Ticker", "Azienda", "Mercato", "Sintesi", "Prezzo", "Rend. 5gg (%)",
-            prob_col, med_col, p10_col, "Dist. Media",
+            "Ticker", "Azienda", "Mercato", "Regime", "Sintesi", "Profilo Rischio", "Qualità Match",
+            "Prezzo", "Rend. 5gg (%)", "DD 60gg (%)", prob_col, mean_col, med_col, p10_col, "Dist. Media",
         ]
         df_view = df_filtered[cols_display].copy()
+        df_view["Regime"] = df_view["Regime"].map({"Normale": "🟢 Normale", "Controtendenza": "⚠️ Controtendenza", "Caduta libera": "🛑 Caduta libera"}).fillna(df_view["Regime"])
         df_view["Sintesi"] = df_view["Sintesi"].map({"Favorevole": "🟢 Favorevole", "Da valutare": "🟡 Da valutare", "Cautela": "🔴 Cautela"}).fillna(df_view["Sintesi"])
+        df_view["Profilo Rischio"] = df_view["Profilo Rischio"].map({"Basso": "🟢 Basso", "Medio": "🟡 Medio", "Alto": "🔴 Alto"}).fillna(df_view["Profilo Rischio"])
+        df_view["Qualità Match"] = df_view["Qualità Match"].map({"Alta": "🟢 Alta", "Media": "🟡 Media", "Bassa": "🔴 Bassa"}).fillna(df_view["Qualità Match"])
 
         def _color_signed(val):
             try:
@@ -1331,13 +1332,16 @@ def render_asset_tab(section_key: str, subtitle: str, default_tickers: list[str]
                 pass
             return ""
 
-        styled_view = df_view.style.map(_color_signed, subset=["Rend. 5gg (%)", med_col, p10_col])
+        styled_view = df_view.style.map(_color_signed, subset=["Rend. 5gg (%)", "DD 60gg (%)", mean_col, med_col, p10_col])
         event = st.dataframe(
             styled_view,
             column_config={
+                "Regime": st.column_config.TextColumn("Regime", width="small"),
                 "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
                 "Rend. 5gg (%)": st.column_config.NumberColumn("Rend. 5gg", format="%+.2f%%"),
+                "DD 60gg (%)": st.column_config.NumberColumn("DD 60gg", format="%+.2f%%"),
                 prob_col: st.column_config.ProgressColumn(prob_col, min_value=0, max_value=100, format="%.1f%%"),
+                mean_col: st.column_config.NumberColumn(mean_col, format="%+.2f%%"),
                 med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
                 p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
                 "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
