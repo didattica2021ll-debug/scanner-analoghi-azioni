@@ -2027,7 +2027,6 @@ def render_asset_tab(
             "Sintesi",
             "Profilo Rischio",
             "Qualità Match",
-            "Regime Trend",
             "Drawdown 60gg (%)",
             "Prezzo",
             prob_col,
@@ -2044,7 +2043,6 @@ def render_asset_tab(
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
             "Qualità Match": st.column_config.TextColumn("Match", width="small"),
-            "Regime Trend": st.column_config.TextColumn("Trend", width="small"),
             "Drawdown 60gg (%)": st.column_config.NumberColumn("DD 60gg", format="%+.2f%%"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             prob_col: st.column_config.ProgressColumn(
@@ -2061,7 +2059,6 @@ def render_asset_tab(
         }
 
         df_view = df_filtered[cols_display].copy()
-        df_view["Regime Trend"] = _format_trend_series(df_view["Regime Trend"])
         df_view["Sintesi"] = df_view["Sintesi"].map({
             "Favorevole": "🟢 Favorevole",
             "Da valutare": "🟡 Da valutare",
@@ -2092,9 +2089,6 @@ def render_asset_tab(
         styled_view = df_view.style.map(
             _color_signed,
             subset=[mean_col, med_col, p10_col],
-        ).map(
-            _color_trend_cell,
-            subset=["Regime Trend"],
         )
 
         event = st.dataframe(
@@ -2164,10 +2158,23 @@ def render_asset_tab(
 
             detail_row = df_filtered.iloc[selected_idx]
             selected_ticker = str(detail_row["Ticker"])
-            st.caption(
-                f"Titolo selezionato: **{selected_ticker}** — {detail_row.get('Azienda', '')} "
-                f"({selected_idx + 1} di {len(df_filtered)})"
-            )
+            _reg_d = str(detail_row.get("Regime Trend", "Neutro")).replace("🚀 ", "").replace("📈 ", "").replace("➖ ", "").replace("📉 ", "").replace("⚪ ", "").strip()
+            _reg_badge_d = TREND_BADGE_MAP.get(_reg_d, _reg_d)
+            _gap50_d = float(detail_row.get("Gap SMA50 (%)", 0.0))
+            _dd60_d = float(detail_row.get("Drawdown 60gg (%)", 0.0))
+            _h_col1, _h_col2 = st.columns([3.0, 1.4])
+            with _h_col1:
+                st.caption(
+                    f"Titolo selezionato: **{selected_ticker}** — {detail_row.get('Azienda', '')} "
+                    f"({selected_idx + 1} di {len(df_filtered)})"
+                )
+            with _h_col2:
+                st.markdown(
+                    f"<div style='text-align:right;font-size:0.9rem;'>"
+                    f"Trend: <b>{_reg_badge_d}</b> · Gap SMA50: <b>{_gap50_d:+.2f}%</b> · DD60: <b>{_dd60_d:+.2f}%</b>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
 
             render_price_and_analogs_detail(
                 section_key=section_key,
@@ -2463,7 +2470,6 @@ def render_sell_portfolio_tab():
         "Azienda",
         "Alert Uscita",
         "Bias",
-        "Regime Trend",
         "Drawdown 60gg (%)",
         "Prezzo",
         med_col,
@@ -2472,17 +2478,13 @@ def render_sell_portfolio_tab():
         "Sintesi",
     ]
 
-    styled_sell = df_sell[cols_sell].style.map(
-        _color_trend_cell,
-        subset=["Regime Trend"],
-    )
+    styled_sell = df_sell[cols_sell]
 
     sell_event = st.dataframe(
         styled_sell,
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
-            "Regime Trend": st.column_config.TextColumn("Trend", width="small"),
             "Drawdown 60gg (%)": st.column_config.NumberColumn("DD 60gg", format="%+.2f%%"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
@@ -2502,10 +2504,23 @@ def render_sell_portfolio_tab():
     selected_sell_idx = sel_sell_rows[0] if sel_sell_rows and sel_sell_rows[0] < len(df_sell) else 0
     row_sel = df_sell.iloc[selected_sell_idx]
     selected_sell_ticker = str(row_sel["Ticker"])
-    st.caption(
-        f"Posizione selezionata: **{selected_sell_ticker}** — {row_sel.get('Azienda', '')} "
-        "(clicca una riga nella tabella sopra per cambiare)"
-    )
+    _reg_s = str(row_sel.get("Regime Trend", "Neutro")).replace("🚀 ", "").replace("📈 ", "").replace("➖ ", "").replace("📉 ", "").replace("⚪ ", "").strip()
+    _reg_badge_s = TREND_BADGE_MAP.get(_reg_s, _reg_s)
+    _gap50_s = float(row_sel.get("Gap SMA50 (%)", 0.0))
+    _dd60_s = float(row_sel.get("Drawdown 60gg (%)", 0.0))
+    _sh1, _sh2 = st.columns([3.0, 1.4])
+    with _sh1:
+        st.caption(
+            f"Posizione selezionata: **{selected_sell_ticker}** — {row_sel.get('Azienda', '')} "
+            "(clicca una riga nella tabella sopra per cambiare)"
+        )
+    with _sh2:
+        st.markdown(
+            f"<div style='text-align:right;font-size:0.9rem;'>"
+            f"Trend: <b>{_reg_badge_s}</b> · Gap SMA50: <b>{_gap50_s:+.2f}%</b> · DD60: <b>{_dd60_s:+.2f}%</b>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
     render_price_and_analogs_detail(
         section_key="sell_detail",
