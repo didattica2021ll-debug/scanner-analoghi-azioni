@@ -924,70 +924,6 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-# --- REGIME CADUTA LIBERA (NON BLOCCANTE, CACHE 1H) ---
-def compute_freefall_metrics_from_df(price_df: pd.DataFrame | None) -> dict:
-    """Calcola Indice Caduta (0-100), flag Caduta libera e striscia recente di cali <= -4%."""
-    empty = {"Indice Caduta": 0.0, "Caduta libera": False, "Streak -4%": 0}
-    if price_df is None or price_df.empty or "Close" not in price_df.columns:
-        return empty
-
-    s = pd.to_numeric(price_df["Close"], errors="coerce").dropna()
-    if len(s) < 10:
-        return empty
-
-    ret_1d = s.pct_change().dropna() * 100.0
-    if ret_1d.empty:
-        return empty
-
-    severe = (ret_1d <= -4.0).to_numpy(dtype=bool)
-    streak = 0
-    for flag in reversed(severe[-10:]):
-        if flag:
-            streak += 1
-        else:
-            break
-
-    win = s.iloc[-20:] if len(s) >= 20 else s
-    win_max = float(win.max())
-    dd_20 = ((float(s.iloc[-1]) / win_max) - 1.0) * 100.0 if win_max > 0 else 0.0
-    score = float(np.clip(streak * 22.0 + max(0.0, -dd_20) * 1.5, 0.0, 100.0))
-    is_ff = bool(streak >= 4 or score >= 75.0)
-    return {
-        "Indice Caduta": round(score, 1),
-        "Caduta libera": is_ff,
-        "Streak -4%": int(streak),
-    }
-
-
-def apply_freefall_regime(
-    df: pd.DataFrame,
-    period: str = "1y",
-    downgrade_sell: bool = False,
-) -> pd.DataFrame:
-    """Aggiunge le metriche di caduta libera riutilizzando la cache prezzi e declassa Sintesi se attiva."""
-    out = df.copy()
-    if out.empty or "Ticker" not in out.columns:
-        return out
-
-    metrics = []
-    for t in out["Ticker"].astype(str):
-        hist = fetch_price_history(t, period)
-        metrics.append(compute_freefall_metrics_from_df(hist))
-
-    m_df = pd.DataFrame(metrics, index=out.index)
-    out["Indice Caduta"] = m_df["Indice Caduta"]
-    out["Caduta libera"] = m_df["Caduta libera"]
-    out["Streak -4%"] = m_df["Streak -4%"]
-
-    if "Sintesi" in out.columns:
-        ff_mask = out["Caduta libera"] == True
-        out.loc[ff_mask & (out["Sintesi"] == "Favorevole"), "Sintesi"] = "Da valutare"
-        if downgrade_sell:
-            out.loc[ff_mask & (out["Indice Caduta"] >= 85.0), "Sintesi"] = "Cautela"
-
-    return out
-
-
 def _format_fv_cell(col: str, val) -> str:
     if pd.isna(val):
         return "N/D"
@@ -1270,12 +1206,6 @@ def render_price_and_analogs_detail(
     """Renderizza grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
-
-    if bool(detail_row.get("Caduta libera", False)):
-        st.warning(
-            f"Regime Caduta libera attivo (Indice: {float(detail_row.get('Indice Caduta', 0.0)):.1f}, "
-            f"Streak -4%: {int(detail_row.get('Streak -4%', 0))})."
-        )
 
     range_col = st.radio(
         "Orizzonte grafico prezzo",
@@ -1779,7 +1709,6 @@ def render_asset_tab(
             df_res,
             include_sp500_benchmark=sp500_bench_active,
         )
-        df_res = apply_freefall_regime(df_res, period="1y", downgrade_sell=False)
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -1977,7 +1906,6 @@ def render_asset_tab(
             "Sintesi",
             "Profilo Rischio",
             "Qualità Match",
-            "Indice Caduta",
             "Prezzo",
             prob_col,
             mean_col,
@@ -1993,13 +1921,6 @@ def render_asset_tab(
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
             "Qualità Match": st.column_config.TextColumn("Match", width="small"),
-            "Indice Caduta": st.column_config.ProgressColumn(
-                "Caduta",
-                help="Indice di caduta libera (0-100): striscia recente di cali <= -4% e drawdown a 20 sedute",
-                min_value=0,
-                max_value=100,
-                format="%.1f",
-            ),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             prob_col: st.column_config.ProgressColumn(
                 prob_col,
@@ -2341,7 +2262,6 @@ def render_sell_portfolio_tab():
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
     )
-    df_sell = apply_freefall_regime(df_sell, period="1y", downgrade_sell=True)
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
@@ -2411,7 +2331,6 @@ def render_sell_portfolio_tab():
         "Azienda",
         "Alert Uscita",
         "Bias",
-        "Indice Caduta",
         "Prezzo",
         med_col,
         p10_col,
@@ -2424,12 +2343,6 @@ def render_sell_portfolio_tab():
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
-            "Indice Caduta": st.column_config.ProgressColumn(
-                "Caduta",
-                min_value=0,
-                max_value=100,
-                format="%.1f",
-            ),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
             p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
