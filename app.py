@@ -40,6 +40,12 @@ st.markdown(
     .stButton > button {
         margin-top: 0.15rem;
     }
+    [data-testid="stMetric"] {
+        background: rgba(30, 41, 59, 0.45);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 10px;
+        padding: 12px 14px;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1197,7 +1203,7 @@ def render_price_and_analogs_detail(
     context_df: pd.DataFrame | None = None,
     include_sp500_benchmark: bool = True,
 ):
-    """Renderizza grafico prezzo, fair value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
+    """Renderizza grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
 
@@ -1226,8 +1232,55 @@ def render_price_and_analogs_detail(
 
         st.caption(f"{selected_ticker} — Andamento prezzo ({range_col})")
 
-        s_line = price_df.set_index("Data")["Close"]
-        st.line_chart(s_line, height=280, width="stretch")
+        y_vals = price_df["Close"].astype(float)
+        fv_val = detail_row.get("Fair Value", np.nan)
+        has_fv = pd.notna(fv_val) and float(fv_val) > 0
+
+        y_min_p = float(min(y_vals.min(), float(fv_val))) if has_fv else float(y_vals.min())
+        y_max_p = float(max(y_vals.max(), float(fv_val))) if has_fv else float(y_vals.max())
+        pad_p = max((y_max_p - y_min_p) * 0.08, 0.01)
+
+        base_price = alt.Chart(price_df).encode(
+            x=alt.X("Data:T", title="Data"),
+            y=alt.Y(
+                "Close:Q",
+                title="Prezzo",
+                scale=alt.Scale(domain=[max(0.0, y_min_p - pad_p), y_max_p + pad_p]),
+            ),
+            tooltip=[
+                alt.Tooltip("Data:T", title="Data"),
+                alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
+            ],
+        )
+
+        area_layer = base_price.mark_area(
+            line={"color": "#3b82f6", "strokeWidth": 2},
+            color=alt.Gradient(
+                gradient="linear",
+                stops=[
+                    alt.GradientStop(color="rgba(59, 130, 246, 0.35)", offset=0),
+                    alt.GradientStop(color="rgba(59, 130, 246, 0.02)", offset=1),
+                ],
+                x1=1, x2=1, y1=1, y2=0,
+            ),
+        )
+
+        price_chart = area_layer
+        if has_fv:
+            fv_float = float(fv_val)
+            fv_line = (
+                alt.Chart(pd.DataFrame({"y": [fv_float], "label": [f"Fair Value: {fv_float:.2f}"]}))
+                .mark_rule(strokeDash=[5, 4], strokeWidth=1.8, color="#22c55e")
+                .encode(y="y:Q", tooltip=[alt.Tooltip("label:N", title="Riferimento")])
+            )
+            fv_text = (
+                alt.Chart(pd.DataFrame({"y": [fv_float], "label": [f"FV {fv_float:.2f}"]}))
+                .mark_text(align="left", dx=6, dy=-6, color="#4ade80", fontSize=11, fontWeight="bold")
+                .encode(y="y:Q", text="label:N")
+            )
+            price_chart = area_layer + fv_line + fv_text
+
+        st.altair_chart(price_chart.properties(height=280), width="stretch")
         st.caption(f"Prezzo iniziale periodo: {start_p:.2f}")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
@@ -1451,8 +1504,8 @@ def _apply_filter_preset(
         st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole"]
         st.session_state[f"{section_key}_flt_qual"] = ["Alta"]
         st.session_state[f"{section_key}_flt_risk"] = ["Basso"]
-        st.session_state[f"{section_key}_min_prob"] = 10
-        st.session_state[f"{section_key}_max_dist"] = 2
+        st.session_state[f"{section_key}_min_prob"] = 30
+        st.session_state[f"{section_key}_max_dist"] = 2.0
         st.session_state[f"{section_key}_min_p10"] = -15
     elif preset == "tutti":
         st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole", "Da valutare", "Cautela"]
@@ -1882,8 +1935,41 @@ def render_asset_tab(
             "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
         }
 
+        df_view = df_filtered[cols_display].copy()
+        df_view["Sintesi"] = df_view["Sintesi"].map({
+            "Favorevole": "🟢 Favorevole",
+            "Da valutare": "🟡 Da valutare",
+            "Cautela": "🔴 Cautela",
+        }).fillna(df_view["Sintesi"])
+        df_view["Profilo Rischio"] = df_view["Profilo Rischio"].map({
+            "Basso": "🟢 Basso",
+            "Medio": "🟡 Medio",
+            "Alto": "🔴 Alto",
+        }).fillna(df_view["Profilo Rischio"])
+        df_view["Qualità Match"] = df_view["Qualità Match"].map({
+            "Alta": "🟢 Alta",
+            "Media": "🟡 Media",
+            "Bassa": "🔴 Bassa",
+        }).fillna(df_view["Qualità Match"])
+
+        def _color_signed(val):
+            try:
+                v = float(val)
+                if v > 0:
+                    return "color: #4ade80;"
+                if v < 0:
+                    return "color: #f87171;"
+            except Exception:
+                pass
+            return ""
+
+        styled_view = df_view.style.map(
+            _color_signed,
+            subset=[mean_col, med_col, p10_col],
+        )
+
         event = st.dataframe(
-            df_filtered[cols_display],
+            styled_view,
             column_config=column_config,
             width="stretch",
             hide_index=True,
