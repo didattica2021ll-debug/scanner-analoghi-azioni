@@ -924,6 +924,88 @@ def ensure_result_schema(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+# --- REGIME TREND BREAKDOWN (SMA50/SMA200 + PENDENZA + DRAWDOWN) ---
+def compute_trend_regime_from_df(price_df: pd.DataFrame | None) -> dict:
+    """Calcola regime strutturale (SMA50/SMA200, pendenza SMA50 e drawdown a 60 sedute)."""
+    empty = {
+        "Regime Trend": "N/D",
+        "Drawdown 60gg (%)": 0.0,
+        "Trend Breakdown": False,
+        "Gap SMA50 (%)": 0.0,
+    }
+    if price_df is None or price_df.empty or "Close" not in price_df.columns:
+        return empty
+
+    s = pd.to_numeric(price_df["Close"], errors="coerce").dropna()
+    if len(s) < 55:
+        return empty
+
+    last_p = float(s.iloc[-1])
+    sma50 = s.rolling(50).mean()
+    sma50_last = float(sma50.iloc[-1]) if pd.notna(sma50.iloc[-1]) else last_p
+    slope_10 = (
+        ((sma50_last / float(sma50.iloc[-11])) - 1.0) * 100.0
+        if len(sma50) >= 11 and pd.notna(sma50.iloc[-11]) and float(sma50.iloc[-11]) != 0
+        else 0.0
+    )
+
+    win60 = s.iloc[-60:] if len(s) >= 60 else s
+    max60 = float(win60.max())
+    dd60 = ((last_p / max60) - 1.0) * 100.0 if max60 > 0 else 0.0
+    gap50 = ((last_p / sma50_last) - 1.0) * 100.0 if sma50_last > 0 else 0.0
+
+    has_sma200 = len(s) >= 200
+    sma200_last = float(s.rolling(200).mean().iloc[-1]) if has_sma200 else None
+
+    below_50_falling = (last_p < sma50_last) and (slope_10 < 0.0)
+    below_200_stressed = (sma200_last is not None) and (last_p < sma200_last) and (dd60 <= -15.0)
+    breakdown = bool(below_50_falling or below_200_stressed)
+
+    if breakdown:
+        regime = "Breakdown"
+    elif (last_p >= sma50_last) and (slope_10 >= 0.0) and (sma200_last is None or last_p >= sma200_last):
+        regime = "Rialzista"
+    else:
+        regime = "Neutro"
+
+    return {
+        "Regime Trend": regime,
+        "Drawdown 60gg (%)": round(dd60, 2),
+        "Trend Breakdown": breakdown,
+        "Gap SMA50 (%)": round(gap50, 2),
+    }
+
+
+def apply_trend_regime(
+    df: pd.DataFrame,
+    period: str = "1y",
+    downgrade_sell: bool = False,
+) -> pd.DataFrame:
+    """Applica il regime di trend breakdown riutilizzando la cache prezzi."""
+    out = df.copy()
+    if out.empty or "Ticker" not in out.columns:
+        return out
+
+    metrics = []
+    for t in out["Ticker"].astype(str):
+        hist = fetch_price_history(t, period)
+        metrics.append(compute_trend_regime_from_df(hist))
+
+    m_df = pd.DataFrame(metrics, index=out.index)
+    out["Regime Trend"] = m_df["Regime Trend"]
+    out["Drawdown 60gg (%)"] = m_df["Drawdown 60gg (%)"]
+    out["Trend Breakdown"] = m_df["Trend Breakdown"]
+    out["Gap SMA50 (%)"] = m_df["Gap SMA50 (%)"]
+
+    if "Sintesi" in out.columns:
+        bd_mask = out["Trend Breakdown"] == True
+        out.loc[bd_mask & (out["Sintesi"] == "Favorevole"), "Sintesi"] = "Da valutare"
+        if downgrade_sell:
+            out.loc[bd_mask & (out["Drawdown 60gg (%)"] <= -20.0), "Sintesi"] = "Cautela"
+
+    return out
+
+
 def _format_fv_cell(col: str, val) -> str:
     if pd.isna(val):
         return "N/D"
@@ -1206,6 +1288,13 @@ def render_price_and_analogs_detail(
     """Renderizza grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
+
+    if bool(detail_row.get("Trend Breakdown", False)):
+        st.warning(
+            f"Trend Breakdown attivo ({detail_row.get('Regime Trend', 'Breakdown')} · "
+            f"Gap SMA50: {float(detail_row.get('Gap SMA50 (%)', 0.0)):+.2f}% · "
+            f"Drawdown 60gg: {float(detail_row.get('Drawdown 60gg (%)', 0.0)):+.2f}%)."
+        )
 
     range_col = st.radio(
         "Orizzonte grafico prezzo",
@@ -1709,6 +1798,7 @@ def render_asset_tab(
             df_res,
             include_sp500_benchmark=sp500_bench_active,
         )
+        df_res = apply_trend_regime(df_res, period="1y", downgrade_sell=False)
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -1906,6 +1996,8 @@ def render_asset_tab(
             "Sintesi",
             "Profilo Rischio",
             "Qualità Match",
+            "Regime Trend",
+            "Drawdown 60gg (%)",
             "Prezzo",
             prob_col,
             mean_col,
@@ -1921,6 +2013,8 @@ def render_asset_tab(
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
             "Profilo Rischio": st.column_config.TextColumn("Rischio", width="small"),
             "Qualità Match": st.column_config.TextColumn("Match", width="small"),
+            "Regime Trend": st.column_config.TextColumn("Trend", width="small"),
+            "Drawdown 60gg (%)": st.column_config.NumberColumn("DD 60gg", format="%+.2f%%"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             prob_col: st.column_config.ProgressColumn(
                 prob_col,
@@ -2262,6 +2356,7 @@ def render_sell_portfolio_tab():
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
     )
+    df_sell = apply_trend_regime(df_sell, period="1y", downgrade_sell=True)
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
@@ -2331,6 +2426,8 @@ def render_sell_portfolio_tab():
         "Azienda",
         "Alert Uscita",
         "Bias",
+        "Regime Trend",
+        "Drawdown 60gg (%)",
         "Prezzo",
         med_col,
         p10_col,
@@ -2343,6 +2440,8 @@ def render_sell_portfolio_tab():
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
+            "Regime Trend": st.column_config.TextColumn("Trend", width="small"),
+            "Drawdown 60gg (%)": st.column_config.NumberColumn("DD 60gg", format="%+.2f%%"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
             p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
