@@ -1680,21 +1680,21 @@ def render_asset_tab(
                 filtro_sintesi = st.multiselect(
                     "Sintesi",
                     options=sintesi_disponibili,
-                    default=sintesi_disponibili,
+                    default=["Favorevole", "Da valutare"],
                     key=f"{section_key}_flt_sintesi",
                 )
             with f_top3:
                 filtro_qualita = st.multiselect(
                     "Qualità Match",
                     options=qualita_disponibili,
-                    default=qualita_disponibili,
+                    default=["Alta", "Media"],
                     key=f"{section_key}_flt_qual",
                 )
             with f_top4:
                 filtro_rischio = st.multiselect(
                     "Profilo Rischio",
                     options=rischio_disponibili,
-                    default=rischio_disponibili,
+                    default=["Basso", "Medio"],
                     key=f"{section_key}_flt_risk",
                 )
             with f_top5:
@@ -1715,7 +1715,7 @@ def render_asset_tab(
             with f_bot2:
                 max_dist = st.slider(
                     "Dist. Media massima",
-                    0.5, 5.0, 3.0, step=0.1,
+                    0.5, 5.0, 2.0, step=0.1,
                     key=f"{section_key}_max_dist",
                 )
             with f_bot3:
