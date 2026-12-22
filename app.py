@@ -1344,6 +1344,14 @@ def render_price_and_analogs_detail(
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
+    struct_df = fetch_price_history(selected_ticker, "6mo")
+    render_structure_signal_box(
+        section_key=section_key,
+        selected_ticker=selected_ticker,
+        price_df=struct_df,
+        detail_row=detail_row,
+    )
+
     render_valuation_box(
         section_key=section_key,
         selected_ticker=selected_ticker,
@@ -2113,6 +2121,208 @@ def render_asset_tab(
             st.info("Nessun risultato soddisfa i filtri attivi.")
     else:
         st.info("Imposta i parametri qui sopra e clicca su **Avvia analisi**.")
+
+
+def compute_price_structure_signal(
+    price_df: pd.DataFrame,
+    detail_row: pd.Series | None = None,
+    lookback_days: int = 60,
+    support_tol_pct: float = 1.5,
+    breakout_tol_pct: float = 1.5,
+) -> dict:
+    """
+    Classifica la struttura tecnica recente del titolo in:
+    - Breakdown (📉 rottura ribassista sotto il supporto locale / minimo di periodo)
+    - Rialzista (📈 struttura sopra trend/supporto e breakout o momentum positivo)
+    - Neutro (➖ consolidamento / fascia laterale o dati insufficienti)
+    """
+    default_out = {
+        "stato": "Neutro",
+        "badge": "➖ Neutro",
+        "confidenza": "Bassa",
+        "prezzo_rif": np.nan,
+        "supporto": np.nan,
+        "resistenza": np.nan,
+        "sma20": np.nan,
+        "sma50": np.nan,
+        "dist_supp_pct": np.nan,
+        "dist_res_pct": np.nan,
+        "motivo": "Storico insufficiente per valutare supporto, resistenza e trend.",
+    }
+    if price_df is None or price_df.empty or "Close" not in price_df.columns:
+        return default_out
+
+    df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
+    closes = pd.to_numeric(df["Close"], errors="coerce").dropna()
+    if len(closes) < 25:
+        return default_out
+
+    last_p = float(closes.iloc[-1])
+    win = closes.iloc[-min(len(closes), lookback_days) :]
+    prev_win = win.iloc[:-1] if len(win) > 1 else win
+
+    support = float(prev_win.min())
+    resistance = float(prev_win.max())
+    sma20 = float(closes.iloc[-20:].mean())
+    sma50 = float(closes.iloc[-50:].mean()) if len(closes) >= 50 else float(closes.mean())
+
+    dist_supp_pct = ((last_p / support) - 1.0) * 100.0 if support > 0 else np.nan
+    dist_res_pct = ((last_p / resistance) - 1.0) * 100.0 if resistance > 0 else np.nan
+
+    knn_med = np.nan
+    knn_p10 = np.nan
+    if detail_row is not None:
+        try:
+            knn_med = float(detail_row.get("Rend. Mediano", np.nan))
+        except Exception:
+            knn_med = np.nan
+        try:
+            knn_p10 = float(detail_row.get("Rischio P10", np.nan))
+        except Exception:
+            knn_p10 = np.nan
+
+    is_breakdown = (last_p < support * (1.0 - support_tol_pct / 100.0)) or (
+        last_p < support and last_p < sma20 and last_p < sma50
+    )
+
+    is_bullish_breakout = last_p > resistance * (1.0 + breakout_tol_pct / 100.0)
+    is_bullish_trend = (last_p > sma20) and (sma20 >= sma50 * 0.995) and (last_p > support * 1.03)
+    knn_supports_bull = (pd.notna(knn_med) and knn_med > 1.5) and (
+        pd.isna(knn_p10) or knn_p10 > -18.0
+    )
+
+    if is_breakdown:
+        stato = "Breakdown"
+        badge = "📉 Breakdown"
+        conf = "Alta" if (last_p < sma20 and last_p < sma50) else "Media"
+        motivo = (
+            f"Prezzo ({last_p:.2f}) sotto il supporto {lookback_days}gg ({support:.2f}, "
+            f"{dist_supp_pct:+.2f}%) con pressione ribassista."
+        )
+    elif is_bullish_breakout or (is_bullish_trend and (pd.isna(knn_med) or knn_supports_bull or knn_med >= 0.0)):
+        stato = "Rialzista"
+        badge = "📈 Rialzista"
+        conf = "Alta" if (is_bullish_breakout or (last_p > sma20 > sma50)) else "Media"
+        if is_bullish_breakout:
+            motivo = (
+                f"Breakout sopra la resistenza {lookback_days}gg ({resistance:.2f}, "
+                f"{dist_res_pct:+.2f}%) con struttura impostata al rialzo."
+            )
+        else:
+            motivo = (
+                f"Sopra SMA20 ({sma20:.2f}) e SMA50 ({sma50:.2f}) con margine sul supporto "
+                f"({support:.2f}, {dist_supp_pct:+.2f}%)."
+            )
+    else:
+        stato = "Neutro"
+        badge = "➖ Neutro"
+        conf = "Media" if len(closes) >= 50 else "Bassa"
+        motivo = (
+            f"Fascia laterale tra supporto {support:.2f} ({dist_supp_pct:+.2f}%) "
+            f"e resistenza {resistance:.2f} ({dist_res_pct:+.2f}%)."
+        )
+
+    return {
+        "stato": stato,
+        "badge": badge,
+        "confidenza": conf,
+        "prezzo_rif": last_p,
+        "supporto": support,
+        "resistenza": resistance,
+        "sma20": sma20,
+        "sma50": sma50,
+        "dist_supp_pct": dist_supp_pct,
+        "dist_res_pct": dist_res_pct,
+        "motivo": motivo,
+    }
+
+
+def render_structure_signal_box(
+    section_key: str,
+    selected_ticker: str,
+    price_df: pd.DataFrame,
+    detail_row: pd.Series,
+):
+    """Mostra in Dettaglio Titolo il box Breakdown / Rialzista / Neutro con emoji e grafico livelli."""
+    sig = compute_price_structure_signal(price_df, detail_row=detail_row)
+    stato = sig["stato"]
+    with st.expander(
+        f"Struttura tecnica — {sig['badge']} (confidenza {sig['confidenza']})",
+        expanded=True,
+    ):
+        l1, l2, l3 = st.columns(3)
+        l1.markdown(
+            f"{'👉 ' if stato == 'Breakdown' else ''}<span style='color:#ef4444;font-weight:700;'>📉 Breakdown</span> (rottura ribassista)",
+            unsafe_allow_html=True,
+        )
+        l2.markdown(
+            f"{'👉 ' if stato == 'Rialzista' else ''}<span style='color:#22c55e;font-weight:700;'>📈 Rialzista</span> (trend / breakout)",
+            unsafe_allow_html=True,
+        )
+        l3.markdown(
+            f"{'👉 ' if stato == 'Neutro' else ''}<span style='color:#cbd5e1;font-weight:700;'>➖ Neutro</span> (fascia laterale)",
+            unsafe_allow_html=True,
+        )
+
+        s1, s2, s3, s4 = st.columns(4)
+        s1.metric("Stato struttura", sig["badge"], f"Conf. {sig['confidenza']}")
+        s2.metric(
+            "Supporto 60gg",
+            f"{sig['supporto']:.2f}" if pd.notna(sig["supporto"]) else "N/D",
+            f"{sig['dist_supp_pct']:+.2f}% vs prezzo" if pd.notna(sig["dist_supp_pct"]) else None,
+        )
+        s3.metric(
+            "Resistenza 60gg",
+            f"{sig['resistenza']:.2f}" if pd.notna(sig["resistenza"]) else "N/D",
+            f"{sig['dist_res_pct']:+.2f}% vs prezzo" if pd.notna(sig["dist_res_pct"]) else None,
+        )
+        s4.metric(
+            "SMA20 / SMA50",
+            f"{sig['sma20']:.2f}" if pd.notna(sig["sma20"]) else "N/D",
+            f"SMA50: {sig['sma50']:.2f}" if pd.notna(sig["sma50"]) else None,
+        )
+        st.caption(sig["motivo"])
+
+        if price_df is not None and not price_df.empty and len(price_df) >= 20:
+            df_t = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
+            df_t["SMA20"] = pd.to_numeric(df_t["Close"], errors="coerce").rolling(20).mean()
+            df_t["SMA50"] = pd.to_numeric(df_t["Close"], errors="coerce").rolling(50).mean()
+            df_win = df_t.tail(min(len(df_t), 140)).copy()
+
+            base = alt.Chart(df_win).encode(x=alt.X("Data:T", title="Data"))
+            l_close = base.mark_line(color="#e2e8f0", strokeWidth=1.8).encode(
+                y=alt.Y("Close:Q", title="Prezzo / Livelli", scale=alt.Scale(zero=False)),
+                tooltip=[
+                    alt.Tooltip("Data:T", title="Data"),
+                    alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
+                ],
+            )
+            l_sma20 = base.mark_line(color="#38bdf8", strokeWidth=1.3, strokeDash=[4, 2]).encode(
+                y="SMA20:Q"
+            )
+            l_sma50 = base.mark_line(color="#f59e0b", strokeWidth=1.3, strokeDash=[2, 2]).encode(
+                y="SMA50:Q"
+            )
+            layers = [l_close, l_sma20, l_sma50]
+            if pd.notna(sig["supporto"]):
+                layers.append(
+                    alt.Chart(pd.DataFrame({"y": [float(sig["supporto"])]}))
+                    .mark_rule(color="#ef4444", strokeDash=[5, 3], strokeWidth=1.4)
+                    .encode(y="y:Q")
+                )
+            if pd.notna(sig["resistenza"]):
+                layers.append(
+                    alt.Chart(pd.DataFrame({"y": [float(sig["resistenza"])]}))
+                    .mark_rule(color="#22c55e", strokeDash=[5, 3], strokeWidth=1.4)
+                    .encode(y="y:Q")
+                )
+            st.altair_chart(
+                alt.layer(*layers).properties(
+                    height=200,
+                    title=f"{selected_ticker} — Prezzo, SMA20/SMA50, Supporto (rosso) e Resistenza (verde)",
+                ),
+                width="stretch",
+            )
 
 
 def _bias_label(row: pd.Series) -> str:
