@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import string
+import time
 from urllib.parse import quote
 
 import altair as alt
@@ -506,49 +507,96 @@ def _safe_pos_float(val) -> float | None:
 
 
 @st.cache_data(ttl=10800, show_spinner=False)
-def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 3h."""
+def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con retry su 401/429."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
     def _fetch_one(sym: str) -> tuple[str, dict]:
-        try:
-            info = yf.Ticker(sym).info or {}
-            quote_type = str(info.get("quoteType") or "").strip().upper()
-            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
-            pe = _safe_pos_float(info.get("trailingPE"))
-            fwd_pe = _safe_pos_float(info.get("forwardPE"))
-            pb = _safe_pos_float(info.get("priceToBook"))
-            target_mean = _safe_pos_float(info.get("targetMeanPrice"))
-            eps = _safe_pos_float(info.get("trailingEps"))
-            bvps = _safe_pos_float(info.get("bookValue"))
-            return sym, {
-                "QuoteType": quote_type,
-                "Settore": sector if sector else "N/D",
-                "PE": pe if pe is not None else fwd_pe,
-                "PB": pb,
-                "TargetPrice": target_mean,
-                "EPS": eps,
-                "BVPS": bvps,
-            }
-        except Exception:
-            return sym, {
-                "QuoteType": "",
-                "Settore": "N/D",
-                "PE": None,
-                "PB": None,
-                "TargetPrice": None,
-                "EPS": None,
-                "BVPS": None,
-            }
+        empty = {
+            "QuoteType": "",
+            "Settore": "N/D",
+            "PE": None,
+            "PB": None,
+            "TargetPrice": None,
+            "EPS": None,
+            "BVPS": None,
+            "_ok": False,
+            "_reason": "info_vuoto",
+        }
+        for attempt in range(3):
+            try:
+                info = yf.Ticker(sym).info or {}
+                quote_type = str(info.get("quoteType") or "").strip().upper()
+                sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
+                pe = _safe_pos_float(info.get("trailingPE"))
+                fwd_pe = _safe_pos_float(info.get("forwardPE"))
+                pb = _safe_pos_float(info.get("priceToBook"))
+                target_mean = _safe_pos_float(info.get("targetMeanPrice"))
+                eps = _safe_pos_float(info.get("trailingEps"))
+                bvps = _safe_pos_float(info.get("bookValue"))
+                has_any = any(x is not None for x in (pe, fwd_pe, pb, target_mean, eps, bvps))
+                if quote_type == "ETF":
+                    reason = "etf"
+                    ok = True
+                elif has_any:
+                    reason = "ok"
+                    ok = True
+                else:
+                    reason = "multipli_assenti"
+                    ok = False
+                return sym, {
+                    "QuoteType": quote_type,
+                    "Settore": sector if sector else "N/D",
+                    "PE": pe if pe is not None else fwd_pe,
+                    "PB": pb,
+                    "TargetPrice": target_mean,
+                    "EPS": eps,
+                    "BVPS": bvps,
+                    "_ok": ok,
+                    "_reason": reason,
+                }
+            except Exception as exc:
+                msg = str(exc)
+                if ("429" in msg or "401" in msg) and attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                return sym, {**empty, "_reason": f"errore:{type(exc).__name__}"}
+        return sym, empty
 
-    max_workers = min(8, max(1, len(tickers)))
+    max_workers = min(4, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
             sym, payload = fut.result()
             out[sym] = payload
 
+    return out
+
+
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Wrapper con cache sessione per i record falliti, evitando di bloccare su N/D per 3 ore."""
+    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
+    cached = _fetch_valuation_snapshot_cached(tickers)
+    failed_cache = st.session_state.setdefault("_fv_failed_cache", {})
+    now = time.time()
+    out: dict[str, dict] = {}
+    for sym in tickers:
+        entry = cached.get(sym)
+        if entry and entry.get("_ok"):
+            out[sym] = entry
+            failed_cache.pop(sym, None)
+        else:
+            prev = failed_cache.get(sym)
+            if prev and (now - prev.get("ts", 0.0)) < 120:
+                out[sym] = prev["data"]
+            else:
+                fresh = _fetch_valuation_snapshot_cached((sym,)).get(sym, entry or {})
+                if fresh.get("_ok"):
+                    out[sym] = fresh
+                else:
+                    failed_cache[sym] = {"ts": now, "data": fresh}
+                    out[sym] = fresh
     return out
 
 
@@ -592,6 +640,7 @@ def enrich_with_fair_value(
     Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
     - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 3h).
     - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
+    - Allineato tra Azioni e Sell / Portafoglio inferendo il mercato reale del ticker.
     """
     out = df_res.copy()
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
@@ -617,13 +666,23 @@ def enrich_with_fair_value(
     out["_EPS"] = eps_vals
     out["_BVPS"] = bvps_vals
 
-    non_etf_mask = (out["_QuoteType"] != "ETF") & (out["Mercato"] != "ETF")
+    inferred_markets = resolve_markets(tickers, "")
+    effective_market = out["Mercato"].astype(str).where(
+        out["Mercato"].astype(str).isin(["FTSE MIB", "CAC 40", "S&P 500", "ETF"]),
+        out["Ticker"].astype(str).str.upper().map(lambda t: inferred_markets.get(t, "Altro / Estero")),
+    )
+
+    non_etf_mask = (
+        (out["_QuoteType"] != "ETF")
+        & (out["Mercato"] != "ETF")
+        & (effective_market != "ETF")
+    )
     pe_series = pd.to_numeric(out["P/E"], errors="coerce")
     pb_series = pd.to_numeric(out["P/B"], errors="coerce")
     local_pe_med = pe_series.where(non_etf_mask).groupby(out["Settore"]).transform("median")
     local_pb_med = pb_series.where(non_etf_mask).groupby(out["Settore"]).transform("median")
 
-    needed_markets = set(out.loc[non_etf_mask, "Mercato"].astype(str).unique().tolist())
+    needed_markets = set(effective_market.loc[non_etf_mask].astype(str).unique().tolist())
     benchmark_maps: dict[str, tuple[dict[str, float], dict[str, float]]] = {}
 
     if "FTSE MIB" in needed_markets:
@@ -640,7 +699,7 @@ def enrich_with_fair_value(
             pb_sec_out.append(np.nan)
             continue
 
-        mkt = str(row.get("Mercato", ""))
+        mkt = str(effective_market.iloc[idx])
         sec = str(row.get("Settore", "N/D"))
         pe_val = local_pe_med.iloc[idx]
         pb_val = local_pb_med.iloc[idx]
@@ -2236,11 +2295,15 @@ def render_sell_portfolio_tab():
         with p4:
             k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
+        default_sell_sp500 = bool(
+            st.session_state.get("azioni_scan_state", {}).get("sp500_bench", True)
+        )
+        if "sell_sp500_bench" not in st.session_state:
+            st.session_state["sell_sp500_bench"] = default_sell_sp500
         include_sp500_sell = st.checkbox(
             "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
-            value=True,
             key="sell_sp500_bench",
-            help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
+            help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Allineato di default con la scheda Azioni.",
         )
 
     raw_results = run_full_scan(
@@ -2384,6 +2447,7 @@ with st.sidebar:
     st.caption("Valutazioni in cache 3h, prezzi e analoghi 1h.")
     if st.button("Svuota cache dati", width="stretch", key="sidebar_clear_cache"):
         st.cache_data.clear()
+        st.session_state.pop("_fv_failed_cache", None)
         st.success("Cache svuotata. Riesegui l'analisi per aggiornare i dati.")
         st.rerun()
 
