@@ -5,7 +5,6 @@ import json
 import re
 import secrets
 import string
-import time
 from urllib.parse import quote
 
 import altair as alt
@@ -40,12 +39,6 @@ st.markdown(
     }
     .stButton > button {
         margin-top: 0.15rem;
-    }
-    [data-testid="stMetric"] {
-        background: rgba(30, 41, 59, 0.45);
-        border: 1px solid rgba(148, 163, 184, 0.18);
-        border-radius: 10px;
-        padding: 12px 14px;
     }
     </style>
     """,
@@ -102,12 +95,6 @@ PRICE_RANGE_MAP = {
     "1 anno": "1y",
     "2 anni": "2y",
     "5 anni": "5y",
-}
-
-STRUCTURE_BADGES = {
-    "Breakdown": ("📉", "Breakdown", "#ef4444", "rgba(239, 68, 68, 0.16)"),
-    "Rialzista": ("📈", "Rialzista", "#22c55e", "rgba(34, 197, 94, 0.16)"),
-    "Neutro": ("➖", "Neutro", "#94a3b8", "rgba(148, 163, 184, 0.16)"),
 }
 
 FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
@@ -512,88 +499,55 @@ def _safe_pos_float(val) -> float | None:
     return None
 
 
-@st.cache_data(ttl=10800, show_spinner=False)
-def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 3h."""
+@st.cache_data(ttl=86400, show_spinner=False)
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
-    def _fetch_one(sym: str) -> tuple[str, dict, bool]:
-        empty_payload = {
-            "QuoteType": "",
-            "Settore": "N/D",
-            "PE": None,
-            "PB": None,
-            "TargetPrice": None,
-            "EPS": None,
-            "BVPS": None,
-        }
-        for attempt in range(2):
-            try:
-                info = yf.Ticker(sym).info or {}
-                quote_type = str(info.get("quoteType") or "").strip().upper()
-                sector = str(info.get("sector") or info.get("quoteType") or "").strip()
-                pe = _safe_pos_float(info.get("trailingPE"))
-                fwd_pe = _safe_pos_float(info.get("forwardPE"))
-                pb = _safe_pos_float(info.get("priceToBook"))
-                target_mean = _safe_pos_float(info.get("targetMeanPrice"))
-                eps = _safe_pos_float(info.get("trailingEps"))
-                bvps = _safe_pos_float(info.get("bookValue"))
-                pe_eff = pe if pe is not None else fwd_pe
+    def _fetch_one(sym: str) -> tuple[str, dict]:
+        try:
+            info = yf.Ticker(sym).info or {}
+            quote_type = str(info.get("quoteType") or "").strip().upper()
+            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
+            pe = _safe_pos_float(info.get("trailingPE"))
+            fwd_pe = _safe_pos_float(info.get("forwardPE"))
+            pb = _safe_pos_float(info.get("priceToBook"))
+            target_mean = _safe_pos_float(info.get("targetMeanPrice"))
+            eps = _safe_pos_float(info.get("trailingEps"))
+            bvps = _safe_pos_float(info.get("bookValue"))
+            return sym, {
+                "QuoteType": quote_type,
+                "Settore": sector if sector else "N/D",
+                "PE": pe if pe is not None else fwd_pe,
+                "PB": pb,
+                "TargetPrice": target_mean,
+                "EPS": eps,
+                "BVPS": bvps,
+            }
+        except Exception:
+            return sym, {
+                "QuoteType": "",
+                "Settore": "N/D",
+                "PE": None,
+                "PB": None,
+                "TargetPrice": None,
+                "EPS": None,
+                "BVPS": None,
+            }
 
-                has_any_data = bool(
-                    sector
-                    or pe_eff is not None
-                    or pb is not None
-                    or target_mean is not None
-                    or eps is not None
-                    or bvps is not None
-                )
-                if has_any_data:
-                    return sym, {
-                        "QuoteType": quote_type,
-                        "Settore": sector if sector else "N/D",
-                        "PE": pe_eff,
-                        "PB": pb,
-                        "TargetPrice": target_mean,
-                        "EPS": eps,
-                        "BVPS": bvps,
-                    }, True
-            except Exception:
-                pass
-            if attempt == 0:
-                time.sleep(0.35 * (attempt + 1))
-
-        return sym, empty_payload, False
-
-    max_workers = min(4, max(1, len(tickers)))
-    failed_syms: list[str] = []
+    max_workers = min(8, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
-            sym, payload, ok = fut.result()
+            sym, payload = fut.result()
             out[sym] = payload
-            if not ok:
-                failed_syms.append(sym)
 
-    out["_failed"] = failed_syms
     return out
 
 
-def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso senza fissare in cache i fallimenti."""
-    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
-    raw = dict(_fetch_valuation_snapshot_cached(tickers))
-    failed = set(raw.pop("_failed", []) or [])
-
-    if failed:
-        _fetch_valuation_snapshot_cached.clear()
-
-    return raw
-
-
 def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
-    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 3h via snapshot)."""
+    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 24h via snapshot)."""
     snap = fetch_valuation_snapshot(index_tickers)
     rows = []
     for sym, info in snap.items():
@@ -630,7 +584,7 @@ def enrich_with_fair_value(
 ) -> pd.DataFrame:
     """
     Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
-    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 3h).
+    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 24h).
     - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
     """
     out = df_res.copy()
@@ -796,56 +750,6 @@ def fetch_price_history(ticker: str, period: str) -> pd.DataFrame:
         return pd.DataFrame({"Data": idx, "Close": s.to_numpy(dtype=float)})
     except Exception:
         return pd.DataFrame()
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def classify_price_structure(ticker: str) -> str:
-    """Classifica il titolo in Breakdown, Neutro o Rialzista su dati giornalieri (cache 1h)."""
-    df = fetch_price_history(ticker, "1y")
-    if df is None or len(df) < 65:
-        return "Neutro"
-
-    closes = pd.to_numeric(df["Close"], errors="coerce").dropna()
-    if len(closes) < 65:
-        return "Neutro"
-
-    last_p = float(closes.iloc[-1])
-    sma50 = float(closes.tail(50).mean())
-    prev_sma50 = float(closes.iloc[-21:-1].tail(50).mean()) if len(closes) >= 70 else sma50
-    sma200 = float(closes.tail(200).mean()) if len(closes) >= 200 else float(closes.mean())
-    support_60 = float(closes.iloc[-61:-1].min())
-
-    if last_p < support_60 * 0.995 or (last_p < sma200 * 0.97 and sma50 < prev_sma50):
-        return "Breakdown"
-
-    if last_p > sma50 and last_p >= sma200 and sma50 >= prev_sma50:
-        return "Rialzista"
-
-    return "Neutro"
-
-
-def enrich_with_structure(df: pd.DataFrame) -> pd.DataFrame:
-    """Aggiunge la colonna 'Struttura' (Breakdown / Neutro / Rialzista)."""
-    out = df.copy()
-    if "Ticker" not in out.columns or out.empty:
-        out["Struttura"] = "Neutro"
-        return out
-
-    tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
-    max_workers = min(4, max(1, len(tickers)))
-    regime_map: dict[str, str] = {}
-
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(classify_price_structure, t): t for t in tickers}
-        for fut in as_completed(futures):
-            sym = futures[fut]
-            try:
-                regime_map[sym] = fut.result()
-            except Exception:
-                regime_map[sym] = "Neutro"
-
-    out["Struttura"] = out["Ticker"].astype(str).str.upper().map(regime_map).fillna("Neutro")
-    return out
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -1272,9 +1176,9 @@ def render_valuation_box(
         if mercato == "ETF":
             bench_note = "ETF esclusi dal confronto settoriale (Fair Value non applicabile)."
         elif mercato in ("FTSE MIB", "CAC 40"):
-            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 3h)."
+            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 24h)."
         elif mercato == "S&P 500" and include_sp500_benchmark:
-            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 3h)."
+            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 24h)."
         else:
             bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
 
@@ -1293,37 +1197,9 @@ def render_price_and_analogs_detail(
     context_df: pd.DataFrame | None = None,
     include_sp500_benchmark: bool = True,
 ):
-    """Renderizza badge struttura, grafico prezzo ad area con linea Fair Value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
+    """Renderizza grafico prezzo, fair value, spunta portafoglio, analoghi storici e stagionalità ±15gg."""
     analog_df = detail_row["Analoghi"] if "Analoghi" in detail_row else None
     ret_col = detail_row.get("ret_col_label", f"Rend. {horizon_days}gg (%)")
-
-    structure_status = str(
-        detail_row.get("Struttura") or classify_price_structure(selected_ticker)
-    )
-    icon, label, fg_color, bg_color = STRUCTURE_BADGES.get(
-        structure_status, STRUCTURE_BADGES["Neutro"]
-    )
-    st.markdown(
-        f"""
-        <div style="
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 6px 12px;
-            border-radius: 999px;
-            border: 1px solid {fg_color};
-            background: {bg_color};
-            color: {fg_color};
-            font-weight: 600;
-            font-size: 0.92rem;
-            margin: 0.2rem 0 0.65rem 0;
-        ">
-            <span style="font-size: 1.05rem;">{icon}</span>
-            <span>Struttura: {label}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
 
     range_col = st.radio(
         "Orizzonte grafico prezzo",
@@ -1350,55 +1226,8 @@ def render_price_and_analogs_detail(
 
         st.caption(f"{selected_ticker} — Andamento prezzo ({range_col})")
 
-        y_vals = price_df["Close"].astype(float)
-        fv_val = detail_row.get("Fair Value", np.nan)
-        has_fv = pd.notna(fv_val) and float(fv_val) > 0
-
-        y_min_p = float(min(y_vals.min(), float(fv_val))) if has_fv else float(y_vals.min())
-        y_max_p = float(max(y_vals.max(), float(fv_val))) if has_fv else float(y_vals.max())
-        pad_p = max((y_max_p - y_min_p) * 0.08, 0.01)
-
-        base_price = alt.Chart(price_df).encode(
-            x=alt.X("Data:T", title="Data"),
-            y=alt.Y(
-                "Close:Q",
-                title="Prezzo",
-                scale=alt.Scale(domain=[max(0.0, y_min_p - pad_p), y_max_p + pad_p]),
-            ),
-            tooltip=[
-                alt.Tooltip("Data:T", title="Data"),
-                alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
-            ],
-        )
-
-        area_layer = base_price.mark_area(
-            line={"color": "#3b82f6", "strokeWidth": 2},
-            color=alt.Gradient(
-                gradient="linear",
-                stops=[
-                    alt.GradientStop(color="rgba(59, 130, 246, 0.35)", offset=0),
-                    alt.GradientStop(color="rgba(59, 130, 246, 0.02)", offset=1),
-                ],
-                x1=1, x2=1, y1=1, y2=0,
-            ),
-        )
-
-        price_chart = area_layer
-        if has_fv:
-            fv_float = float(fv_val)
-            fv_line = (
-                alt.Chart(pd.DataFrame({"y": [fv_float], "label": [f"Fair Value: {fv_float:.2f}"]}))
-                .mark_rule(strokeDash=[5, 4], strokeWidth=1.8, color="#22c55e")
-                .encode(y="y:Q", tooltip=[alt.Tooltip("label:N", title="Riferimento")])
-            )
-            fv_text = (
-                alt.Chart(pd.DataFrame({"y": [fv_float], "label": [f"FV {fv_float:.2f}"]}))
-                .mark_text(align="left", dx=6, dy=-6, color="#4ade80", fontSize=11, fontWeight="bold")
-                .encode(y="y:Q", text="label:N")
-            )
-            price_chart = area_layer + fv_line + fv_text
-
-        st.altair_chart(price_chart.properties(height=280), width="stretch")
+        s_line = price_df.set_index("Data")["Close"]
+        st.line_chart(s_line, height=280, width="stretch")
         st.caption(f"Prezzo iniziale periodo: {start_p:.2f}")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
@@ -1607,40 +1436,6 @@ def render_price_and_analogs_detail(
             st.info("Storico insufficiente per calcolare la finestra stagionale di ±15 sedute.")
 
 
-def _apply_filter_preset(
-    section_key: str,
-    mercati_disponibili: list[str],
-    preset: str,
-) -> None:
-    st.session_state[f"{section_key}_flt_merc"] = list(mercati_disponibili)
-    st.session_state[f"{section_key}_flt_val"] = [
-        "Sottovalutata", "In linea", "Sopravvalutata", "N/D"
-    ]
-    st.session_state[f"{section_key}_search_txt"] = ""
-
-    if preset == "conservativo":
-        st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole"]
-        st.session_state[f"{section_key}_flt_qual"] = ["Alta"]
-        st.session_state[f"{section_key}_flt_risk"] = ["Basso"]
-        st.session_state[f"{section_key}_min_prob"] = 30
-        st.session_state[f"{section_key}_max_dist"] = 2.0
-        st.session_state[f"{section_key}_min_p10"] = -15
-    elif preset == "tutti":
-        st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole", "Da valutare", "Cautela"]
-        st.session_state[f"{section_key}_flt_qual"] = ["Alta", "Media", "Bassa"]
-        st.session_state[f"{section_key}_flt_risk"] = ["Basso", "Medio", "Alto"]
-        st.session_state[f"{section_key}_min_prob"] = 0
-        st.session_state[f"{section_key}_max_dist"] = 5.0
-        st.session_state[f"{section_key}_min_p10"] = -50
-    else:  # default
-        st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole", "Da valutare"]
-        st.session_state[f"{section_key}_flt_qual"] = ["Alta", "Media"]
-        st.session_state[f"{section_key}_flt_risk"] = ["Basso", "Medio"]
-        st.session_state[f"{section_key}_min_prob"] = 0
-        st.session_state[f"{section_key}_max_dist"] = 2.0
-        st.session_state[f"{section_key}_min_p10"] = -40
-
-
 def render_asset_tab(
     section_key: str,
     subtitle: str,
@@ -1782,7 +1577,7 @@ def render_asset_tab(
         include_sp500_bench = True
         if allow_market_baskets:
             include_sp500_bench = st.checkbox(
-                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
+                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
                 value=True,
                 key=sp500_bench_key,
                 help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona solo se vuoi usare il sottoinsieme corrente per l'S&P 500.",
@@ -1827,7 +1622,6 @@ def render_asset_tab(
             df_res,
             include_sp500_benchmark=sp500_bench_active,
         )
-        df_res = enrich_with_structure(df_res)
 
         h_active = int(cfg["horizon"])
         t_active = float(cfg["target_ret"])
@@ -1863,59 +1657,11 @@ def render_asset_tab(
             st.session_state[merc_sig_key] = merc_sig
             st.session_state[merc_flt_key] = mercati_disponibili
 
-        flt_defaults = {
-            f"{section_key}_flt_sintesi": ["Favorevole", "Da valutare"],
-            f"{section_key}_flt_qual": ["Alta", "Media"],
-            f"{section_key}_flt_risk": ["Basso", "Medio"],
-            f"{section_key}_flt_val": ["Sottovalutata", "In linea", "Sopravvalutata", "N/D"],
-            f"{section_key}_min_prob": 0,
-            f"{section_key}_max_dist": 2.0,
-            f"{section_key}_min_p10": -40,
-            f"{section_key}_search_txt": "",
-        }
-        for k_def, v_def in flt_defaults.items():
-            if k_def not in st.session_state:
-                st.session_state[k_def] = v_def
-
-        _sint_cur = st.session_state[f"{section_key}_flt_sintesi"]
-        _qual_cur = st.session_state[f"{section_key}_flt_qual"]
-        _risk_cur = st.session_state[f"{section_key}_flt_risk"]
-        _val_cur = st.session_state[f"{section_key}_flt_val"]
-        _prob_cur = st.session_state[f"{section_key}_min_prob"]
-        _dist_cur = st.session_state[f"{section_key}_max_dist"]
-        _p10_cur = st.session_state[f"{section_key}_min_p10"]
-        _merc_cur = st.session_state[merc_flt_key]
-
-        _pre_mask = (
-            df_res["Mercato"].isin(_merc_cur)
-            & df_res["Sintesi"].isin(_sint_cur)
-            & df_res["Qualità Match"].isin(_qual_cur)
-            & df_res["Profilo Rischio"].isin(_risk_cur)
-            & df_res["Valutazione"].isin(_val_cur)
-            & (df_res[prob_col] >= _prob_cur)
-            & (df_res["Dist. Media"] <= _dist_cur)
-            & (df_res["Rischio P10"] >= _p10_cur)
-        )
-        _pre_count = int(_pre_mask.sum())
-
-        expander_flt_title = (
-            f"Filtri risultati ({_pre_count}/{len(df_res)} titoli · Dist ≤ {_dist_cur:.1f})"
-        )
-        with st.expander(expander_flt_title, expanded=False):
-            st.caption("Preset rapidi oppure personalizza i singoli filtri qui sotto.")
-            pr1, pr2, pr3, pr4 = st.columns([1.2, 1.2, 1.2, 2.4])
-            with pr1:
-                if st.button("Reset default", width="stretch", key=f"{section_key}_preset_def"):
-                    _apply_filter_preset(section_key, mercati_disponibili, "default")
-                    st.rerun()
-            with pr2:
-                if st.button("Conservativo", width="stretch", key=f"{section_key}_preset_cons"):
-                    _apply_filter_preset(section_key, mercati_disponibili, "conservativo")
-                    st.rerun()
-            with pr3:
-                if st.button("Mostra tutti", width="stretch", key=f"{section_key}_preset_all"):
-                    _apply_filter_preset(section_key, mercati_disponibili, "tutti")
-                    st.rerun()
+        with st.expander("Filtri risultati", expanded=True):
+            st.caption(
+                "Spostare a destra **Prob. minima** o a sinistra **Dist. Media** stringe la selezione; "
+                "spostare a destra **Rischio P10 minimo** esclude i ribassi storici più pesanti."
+            )
 
             f_top1, f_top2, f_top3, f_top4, f_top5 = st.columns([1, 1, 1, 1, 1])
             qualita_disponibili = ["Alta", "Media", "Bassa"]
@@ -1934,24 +1680,28 @@ def render_asset_tab(
                 filtro_sintesi = st.multiselect(
                     "Sintesi",
                     options=sintesi_disponibili,
+                    default=sintesi_disponibili,
                     key=f"{section_key}_flt_sintesi",
                 )
             with f_top3:
                 filtro_qualita = st.multiselect(
                     "Qualità Match",
                     options=qualita_disponibili,
+                    default=qualita_disponibili,
                     key=f"{section_key}_flt_qual",
                 )
             with f_top4:
                 filtro_rischio = st.multiselect(
                     "Profilo Rischio",
                     options=rischio_disponibili,
+                    default=rischio_disponibili,
                     key=f"{section_key}_flt_risk",
                 )
             with f_top5:
                 filtro_val = st.multiselect(
                     "Valutazione FV",
                     options=val_disponibili,
+                    default=val_disponibili,
                     key=f"{section_key}_flt_val",
                 )
 
@@ -1959,30 +1709,21 @@ def render_asset_tab(
             with f_bot1:
                 min_prob = st.slider(
                     f"Prob. minima >= +{t_active:.1f}% (%)",
-                    0, 90, step=5,
+                    0, 90, 0, step=5,
                     key=f"{section_key}_min_prob",
                 )
             with f_bot2:
                 max_dist = st.slider(
                     "Dist. Media massima",
-                    0.5, 5.0, step=0.1,
+                    0.5, 5.0, 3.0, step=0.1,
                     key=f"{section_key}_max_dist",
                 )
             with f_bot3:
                 min_p10 = st.slider(
                     "Rischio P10 minimo (%)",
-                    -50, 0, step=2,
+                    -50, 0, -40, step=2,
                     key=f"{section_key}_min_p10",
                 )
-
-        search_col1, search_col2 = st.columns([2.5, 1.5])
-        with search_col1:
-            search_query = st.text_input(
-                "Cerca ticker o azienda",
-                placeholder="es. ENI, banca, AAPL...",
-                key=f"{section_key}_search_txt",
-                label_visibility="collapsed",
-            ).strip().lower()
 
         mask = (
             df_res["Mercato"].isin(filtro_mercati)
@@ -1994,13 +1735,6 @@ def render_asset_tab(
             & (df_res["Dist. Media"] <= max_dist)
             & (df_res["Rischio P10"] >= min_p10)
         )
-
-        if search_query:
-            search_mask = (
-                df_res["Ticker"].astype(str).str.lower().str.contains(search_query, na=False)
-                | df_res["Azienda"].astype(str).str.lower().str.contains(search_query, na=False)
-            )
-            mask = mask & search_mask
 
         df_filtered = (
             df_res[mask]
@@ -2054,41 +1788,8 @@ def render_asset_tab(
             "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
         }
 
-        df_view = df_filtered[cols_display].copy()
-        df_view["Sintesi"] = df_view["Sintesi"].map({
-            "Favorevole": "🟢 Favorevole",
-            "Da valutare": "🟡 Da valutare",
-            "Cautela": "🔴 Cautela",
-        }).fillna(df_view["Sintesi"])
-        df_view["Profilo Rischio"] = df_view["Profilo Rischio"].map({
-            "Basso": "🟢 Basso",
-            "Medio": "🟡 Medio",
-            "Alto": "🔴 Alto",
-        }).fillna(df_view["Profilo Rischio"])
-        df_view["Qualità Match"] = df_view["Qualità Match"].map({
-            "Alta": "🟢 Alta",
-            "Media": "🟡 Media",
-            "Bassa": "🔴 Bassa",
-        }).fillna(df_view["Qualità Match"])
-
-        def _color_signed(val):
-            try:
-                v = float(val)
-                if v > 0:
-                    return "color: #4ade80;"
-                if v < 0:
-                    return "color: #f87171;"
-            except Exception:
-                pass
-            return ""
-
-        styled_view = df_view.style.map(
-            _color_signed,
-            subset=[mean_col, med_col, p10_col],
-        )
-
         event = st.dataframe(
-            styled_view,
+            df_filtered[cols_display],
             column_config=column_config,
             width="stretch",
             hide_index=True,
@@ -2099,64 +1800,13 @@ def render_asset_tab(
 
         if not df_filtered.empty:
             st.markdown("### Dettaglio Titolo e Analoghi Storici")
-
-            nav_idx_key = f"{section_key}_nav_idx"
-            last_tbl_sel_key = f"{section_key}_last_tbl_sel"
             sel_rows = event.selection.rows if event and event.selection else []
-            tbl_idx = sel_rows[0] if sel_rows and sel_rows[0] < len(df_filtered) else None
-
-            if tbl_idx is not None and tbl_idx != st.session_state.get(last_tbl_sel_key):
-                st.session_state[nav_idx_key] = tbl_idx
-                st.session_state[last_tbl_sel_key] = tbl_idx
-
-            selected_idx = int(st.session_state.get(nav_idx_key, 0))
-            if selected_idx >= len(df_filtered) or selected_idx < 0:
-                selected_idx = 0
-                st.session_state[nav_idx_key] = 0
-
-            nav_prev, nav_sel, nav_next = st.columns([1, 2.6, 1])
-            with nav_prev:
-                if st.button(
-                    "← Precedente",
-                    disabled=selected_idx <= 0,
-                    width="stretch",
-                    key=f"{section_key}_prev_btn",
-                ):
-                    st.session_state[nav_idx_key] = selected_idx - 1
-                    st.rerun()
-
-            with nav_sel:
-                options_labels = [
-                    f"{i + 1}. {r['Ticker']} — {r['Azienda']}"
-                    for i, r in df_filtered.iterrows()
-                ]
-                chosen_label = st.selectbox(
-                    "Vai al titolo",
-                    options=options_labels,
-                    index=selected_idx,
-                    label_visibility="collapsed",
-                    key=f"{section_key}_nav_selectbox_{selected_idx}",
-                )
-                chosen_idx = options_labels.index(chosen_label)
-                if chosen_idx != selected_idx:
-                    st.session_state[nav_idx_key] = chosen_idx
-                    st.rerun()
-
-            with nav_next:
-                if st.button(
-                    "Successivo →",
-                    disabled=selected_idx >= len(df_filtered) - 1,
-                    width="stretch",
-                    key=f"{section_key}_next_btn",
-                ):
-                    st.session_state[nav_idx_key] = selected_idx + 1
-                    st.rerun()
-
+            selected_idx = sel_rows[0] if sel_rows and sel_rows[0] < len(df_filtered) else 0
             detail_row = df_filtered.iloc[selected_idx]
             selected_ticker = str(detail_row["Ticker"])
             st.caption(
                 f"Titolo selezionato: **{selected_ticker}** — {detail_row.get('Azienda', '')} "
-                f"({selected_idx + 1} di {len(df_filtered)})"
+                "(clicca una riga nella tabella sopra per cambiare)"
             )
 
             render_price_and_analogs_detail(
@@ -2356,7 +2006,7 @@ def render_sell_portfolio_tab():
             k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
         include_sp500_sell = st.checkbox(
-            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
+            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
             value=True,
             key="sell_sp500_bench",
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
@@ -2381,7 +2031,6 @@ def render_sell_portfolio_tab():
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
     )
-    df_sell = enrich_with_structure(df_sell)
 
     med_col = f"Rend. Mediano {horizon_days}gg"
     p10_col = f"Rischio P10 {horizon_days}gg"
@@ -2498,15 +2147,7 @@ def render_sell_portfolio_tab():
     )
 
 
-# --- SIDEBAR & HEADER ---
-with st.sidebar:
-    st.markdown("### Gestione dati")
-    st.caption("Valutazioni in cache 3h, prezzi e analoghi 1h.")
-    if st.button("Svuota cache dati", width="stretch", key="sidebar_clear_cache"):
-        st.cache_data.clear()
-        st.success("Cache svuotata. Riesegui l'analisi per aggiornare i dati.")
-        st.rerun()
-
+# --- HEADER & SEZIONI ---
 st.title("Scanner Mercati")
 
 tab_azioni, tab_etf, tab_sell = st.tabs([
