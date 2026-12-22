@@ -443,8 +443,10 @@ def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
     known_names: dict[str, str] = {}
     known_names.update(TUTTI_NOMI_NOTI)
     known_names.update(CAC40_BASE)
-    known_names.update(get_cac40_names_and_tickers())
-    known_names.update(get_sp500_names_and_tickers())
+    if any(t.endswith(".PA") for t in tickers_tuple):
+        known_names.update(get_cac40_names_and_tickers())
+    if any("." not in t and t not in ETF_PRINCIPALI for t in tickers_tuple):
+        known_names.update(get_sp500_names_and_tickers())
 
     resolved: dict[str, str] = {}
     missing: list[str] = []
@@ -618,7 +620,9 @@ def enrich_with_fair_value(
     if "CAC 40" in needed_markets:
         benchmark_maps["CAC 40"] = _index_medians_by_sector(tuple(get_cac40_tickers()))
     if include_sp500_benchmark and "S&P 500" in needed_markets:
-        benchmark_maps["S&P 500"] = _index_medians_by_sector(tuple(get_sp500_tickers()))
+        sp500_list = tuple(get_sp500_tickers())
+        if len(sp500_list) <= 520:
+            benchmark_maps["S&P 500"] = _index_medians_by_sector(sp500_list)
 
     pe_sec_out, pb_sec_out = [], []
     for idx, row in out.iterrows():
@@ -996,6 +1000,54 @@ def _color_trend_cell(val) -> str:
     return "color: #94a3b8;"
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_price_history_batch(tickers_tuple: tuple[str, ...], period: str = "1y") -> dict[str, pd.DataFrame]:
+    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
+    out: dict[str, pd.DataFrame] = {}
+    if not tickers:
+        return out
+    try:
+        df = yf.download(
+            tickers=list(tickers),
+            period=period,
+            interval="1d",
+            auto_adjust=True,
+            threads=True,
+            progress=False,
+        )
+        if df is None or df.empty:
+            return out
+
+        if len(tickers) == 1:
+            sym = tickers[0]
+            if isinstance(df.columns, pd.MultiIndex):
+                close_s = df["Close"].iloc[:, 0] if "Close" in df.columns.get_level_values(0) else pd.Series(dtype=float)
+            else:
+                close_s = df["Close"] if "Close" in df.columns else pd.Series(dtype=float)
+            s = pd.to_numeric(close_s, errors="coerce").dropna()
+            if not s.empty:
+                idx = pd.to_datetime(s.index)
+                if getattr(idx, "tz", None) is not None:
+                    idx = idx.tz_localize(None)
+                out[sym] = pd.DataFrame({"Data": idx, "Close": s.to_numpy(dtype=float)})
+            return out
+
+        if isinstance(df.columns, pd.MultiIndex):
+            lvl0 = set(df.columns.get_level_values(0))
+            close_df = df["Close"] if "Close" in lvl0 else None
+            if isinstance(close_df, pd.DataFrame):
+                for sym in close_df.columns:
+                    s = pd.to_numeric(close_df[sym], errors="coerce").dropna()
+                    if not s.empty:
+                        idx = pd.to_datetime(s.index)
+                        if getattr(idx, "tz", None) is not None:
+                            idx = idx.tz_localize(None)
+                        out[str(sym).upper()] = pd.DataFrame({"Data": idx, "Close": s.to_numpy(dtype=float)})
+    except Exception:
+        pass
+    return out
+
+
 def apply_trend_regime(
     df: pd.DataFrame,
     period: str = "1y",
@@ -1005,9 +1057,15 @@ def apply_trend_regime(
     if out.empty or "Ticker" not in out.columns:
         return out
 
+    tickers_uniq = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
+    batch_map = fetch_price_history_batch(tickers_uniq, period=period)
+
     metrics = []
     for t in out["Ticker"].astype(str):
-        hist = fetch_price_history(t, period)
+        tu = t.upper()
+        hist = batch_map.get(tu)
+        if hist is None or hist.empty:
+            hist = fetch_price_history(t, period)
         metrics.append(compute_trend_regime_from_df(hist))
 
     m_df = pd.DataFrame(metrics, index=out.index)
@@ -1315,18 +1373,6 @@ def render_price_and_analogs_detail(
         .strip()
     )
     reg_badge = TREND_BADGE_MAP.get(reg_clean, reg_raw)
-    if bool(detail_row.get("Trend Breakdown", False)):
-        st.warning(
-            f"Trend Breakdown attivo ({reg_badge} · "
-            f"Gap SMA50: {float(detail_row.get('Gap SMA50 (%)', 0.0)):+.2f}% · "
-            f"Drawdown 60gg: {float(detail_row.get('Drawdown 60gg (%)', 0.0)):+.2f}%)."
-        )
-    elif reg_clean == "Breakout":
-        st.success(
-            f"Breakout rialzista ({reg_badge} · "
-            f"Gap SMA50: {float(detail_row.get('Gap SMA50 (%)', 0.0)):+.2f}% · "
-            f"Drawdown 60gg: {float(detail_row.get('Drawdown 60gg (%)', 0.0)):+.2f}%)."
-        )
 
     range_col = st.radio(
         "Orizzonte grafico prezzo",
@@ -1785,7 +1831,7 @@ def render_asset_tab(
         if allow_market_baskets:
             include_sp500_bench = st.checkbox(
                 "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
-                value=True,
+                value=False,
                 key=sp500_bench_key,
                 help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona solo se vuoi usare il sottoinsieme corrente per l'S&P 500.",
             )
@@ -2375,7 +2421,7 @@ def render_sell_portfolio_tab():
 
         include_sp500_sell = st.checkbox(
             "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
-            value=True,
+            value=False,
             key="sell_sp500_bench",
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
         )
