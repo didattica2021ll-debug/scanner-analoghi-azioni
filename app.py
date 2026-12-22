@@ -158,7 +158,7 @@ FV_COLUMN_SPECS: list[tuple[str, str, str]] = [
 
 
 def parse_tickers(raw_text: str) -> list[str]:
-    tokens = re.split(r"[,;\\s\\n\\r]+", str(raw_text or "").upper().strip())
+    tokens = re.split(r"[,;\s\n\r]+", str(raw_text or "").upper().strip())
     seen = set()
     clean = []
     for tok in tokens:
@@ -2317,11 +2317,11 @@ def render_sell_portfolio_tab():
     with st.expander("Legenda", expanded=False):
         st.markdown(
             "- **Alert Uscita**: *Valuta uscita / Stop* (P10 < -18% o Mediano < -3%) · "
-            "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto)\\n"
+            "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto)\n"
             "- **Valutazione FV**: *Sottovalutata* (≤ -15% vs Fair Value) · *In linea* (-15%..+15%) · "
-            "*Sopravvalutata* (≥ +15%)\\n"
+            "*Sopravvalutata* (≥ +15%)\n"
             "- **Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · "
-            "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\\n"
+            "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\n"
             "- **Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
             "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)"
         )
