@@ -1451,8 +1451,8 @@ def _apply_filter_preset(
         st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole"]
         st.session_state[f"{section_key}_flt_qual"] = ["Alta"]
         st.session_state[f"{section_key}_flt_risk"] = ["Basso"]
-        st.session_state[f"{section_key}_min_prob"] = 30
-        st.session_state[f"{section_key}_max_dist"] = 1.5
+        st.session_state[f"{section_key}_min_prob"] = 10
+        st.session_state[f"{section_key}_max_dist"] = 2
         st.session_state[f"{section_key}_min_p10"] = -15
     elif preset == "tutti":
         st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole", "Da valutare", "Cautela"]
