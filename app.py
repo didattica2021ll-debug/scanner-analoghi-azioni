@@ -1436,6 +1436,40 @@ def render_price_and_analogs_detail(
             st.info("Storico insufficiente per calcolare la finestra stagionale di ±15 sedute.")
 
 
+def _apply_filter_preset(
+    section_key: str,
+    mercati_disponibili: list[str],
+    preset: str,
+) -> None:
+    st.session_state[f"{section_key}_flt_merc"] = list(mercati_disponibili)
+    st.session_state[f"{section_key}_flt_val"] = [
+        "Sottovalutata", "In linea", "Sopravvalutata", "N/D"
+    ]
+    st.session_state[f"{section_key}_search_txt"] = ""
+
+    if preset == "conservativo":
+        st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole"]
+        st.session_state[f"{section_key}_flt_qual"] = ["Alta"]
+        st.session_state[f"{section_key}_flt_risk"] = ["Basso"]
+        st.session_state[f"{section_key}_min_prob"] = 30
+        st.session_state[f"{section_key}_max_dist"] = 1.5
+        st.session_state[f"{section_key}_min_p10"] = -15
+    elif preset == "tutti":
+        st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole", "Da valutare", "Cautela"]
+        st.session_state[f"{section_key}_flt_qual"] = ["Alta", "Media", "Bassa"]
+        st.session_state[f"{section_key}_flt_risk"] = ["Basso", "Medio", "Alto"]
+        st.session_state[f"{section_key}_min_prob"] = 0
+        st.session_state[f"{section_key}_max_dist"] = 5.0
+        st.session_state[f"{section_key}_min_p10"] = -50
+    else:  # default
+        st.session_state[f"{section_key}_flt_sintesi"] = ["Favorevole", "Da valutare"]
+        st.session_state[f"{section_key}_flt_qual"] = ["Alta", "Media"]
+        st.session_state[f"{section_key}_flt_risk"] = ["Basso", "Medio"]
+        st.session_state[f"{section_key}_min_prob"] = 0
+        st.session_state[f"{section_key}_max_dist"] = 2.0
+        st.session_state[f"{section_key}_min_p10"] = -40
+
+
 def render_asset_tab(
     section_key: str,
     subtitle: str,
@@ -1657,11 +1691,59 @@ def render_asset_tab(
             st.session_state[merc_sig_key] = merc_sig
             st.session_state[merc_flt_key] = mercati_disponibili
 
-        with st.expander("Filtri risultati", expanded=True):
-            st.caption(
-                "Spostare a destra **Prob. minima** o a sinistra **Dist. Media** stringe la selezione; "
-                "spostare a destra **Rischio P10 minimo** esclude i ribassi storici più pesanti."
-            )
+        flt_defaults = {
+            f"{section_key}_flt_sintesi": ["Favorevole", "Da valutare"],
+            f"{section_key}_flt_qual": ["Alta", "Media"],
+            f"{section_key}_flt_risk": ["Basso", "Medio"],
+            f"{section_key}_flt_val": ["Sottovalutata", "In linea", "Sopravvalutata", "N/D"],
+            f"{section_key}_min_prob": 0,
+            f"{section_key}_max_dist": 2.0,
+            f"{section_key}_min_p10": -40,
+            f"{section_key}_search_txt": "",
+        }
+        for k_def, v_def in flt_defaults.items():
+            if k_def not in st.session_state:
+                st.session_state[k_def] = v_def
+
+        _sint_cur = st.session_state[f"{section_key}_flt_sintesi"]
+        _qual_cur = st.session_state[f"{section_key}_flt_qual"]
+        _risk_cur = st.session_state[f"{section_key}_flt_risk"]
+        _val_cur = st.session_state[f"{section_key}_flt_val"]
+        _prob_cur = st.session_state[f"{section_key}_min_prob"]
+        _dist_cur = st.session_state[f"{section_key}_max_dist"]
+        _p10_cur = st.session_state[f"{section_key}_min_p10"]
+        _merc_cur = st.session_state[merc_flt_key]
+
+        _pre_mask = (
+            df_res["Mercato"].isin(_merc_cur)
+            & df_res["Sintesi"].isin(_sint_cur)
+            & df_res["Qualità Match"].isin(_qual_cur)
+            & df_res["Profilo Rischio"].isin(_risk_cur)
+            & df_res["Valutazione"].isin(_val_cur)
+            & (df_res[prob_col] >= _prob_cur)
+            & (df_res["Dist. Media"] <= _dist_cur)
+            & (df_res["Rischio P10"] >= _p10_cur)
+        )
+        _pre_count = int(_pre_mask.sum())
+
+        expander_flt_title = (
+            f"Filtri risultati ({_pre_count}/{len(df_res)} titoli · Dist ≤ {_dist_cur:.1f})"
+        )
+        with st.expander(expander_flt_title, expanded=False):
+            st.caption("Preset rapidi oppure personalizza i singoli filtri qui sotto.")
+            pr1, pr2, pr3, pr4 = st.columns([1.2, 1.2, 1.2, 2.4])
+            with pr1:
+                if st.button("Reset default", width="stretch", key=f"{section_key}_preset_def"):
+                    _apply_filter_preset(section_key, mercati_disponibili, "default")
+                    st.rerun()
+            with pr2:
+                if st.button("Conservativo", width="stretch", key=f"{section_key}_preset_cons"):
+                    _apply_filter_preset(section_key, mercati_disponibili, "conservativo")
+                    st.rerun()
+            with pr3:
+                if st.button("Mostra tutti", width="stretch", key=f"{section_key}_preset_all"):
+                    _apply_filter_preset(section_key, mercati_disponibili, "tutti")
+                    st.rerun()
 
             f_top1, f_top2, f_top3, f_top4, f_top5 = st.columns([1, 1, 1, 1, 1])
             qualita_disponibili = ["Alta", "Media", "Bassa"]
@@ -1680,28 +1762,24 @@ def render_asset_tab(
                 filtro_sintesi = st.multiselect(
                     "Sintesi",
                     options=sintesi_disponibili,
-                    default=["Favorevole", "Da valutare"],
                     key=f"{section_key}_flt_sintesi",
                 )
             with f_top3:
                 filtro_qualita = st.multiselect(
                     "Qualità Match",
                     options=qualita_disponibili,
-                    default=["Alta", "Media"],
                     key=f"{section_key}_flt_qual",
                 )
             with f_top4:
                 filtro_rischio = st.multiselect(
                     "Profilo Rischio",
                     options=rischio_disponibili,
-                    default=["Basso", "Medio"],
                     key=f"{section_key}_flt_risk",
                 )
             with f_top5:
                 filtro_val = st.multiselect(
                     "Valutazione FV",
                     options=val_disponibili,
-                    default=val_disponibili,
                     key=f"{section_key}_flt_val",
                 )
 
@@ -1709,21 +1787,30 @@ def render_asset_tab(
             with f_bot1:
                 min_prob = st.slider(
                     f"Prob. minima >= +{t_active:.1f}% (%)",
-                    0, 90, 0, step=5,
+                    0, 90, step=5,
                     key=f"{section_key}_min_prob",
                 )
             with f_bot2:
                 max_dist = st.slider(
                     "Dist. Media massima",
-                    0.5, 5.0, 2.0, step=0.1,
+                    0.5, 5.0, step=0.1,
                     key=f"{section_key}_max_dist",
                 )
             with f_bot3:
                 min_p10 = st.slider(
                     "Rischio P10 minimo (%)",
-                    -50, 0, -40, step=2,
+                    -50, 0, step=2,
                     key=f"{section_key}_min_p10",
                 )
+
+        search_col1, search_col2 = st.columns([2.5, 1.5])
+        with search_col1:
+            search_query = st.text_input(
+                "Cerca ticker o azienda",
+                placeholder="es. ENI, banca, AAPL...",
+                key=f"{section_key}_search_txt",
+                label_visibility="collapsed",
+            ).strip().lower()
 
         mask = (
             df_res["Mercato"].isin(filtro_mercati)
@@ -1735,6 +1822,13 @@ def render_asset_tab(
             & (df_res["Dist. Media"] <= max_dist)
             & (df_res["Rischio P10"] >= min_p10)
         )
+
+        if search_query:
+            search_mask = (
+                df_res["Ticker"].astype(str).str.lower().str.contains(search_query, na=False)
+                | df_res["Azienda"].astype(str).str.lower().str.contains(search_query, na=False)
+            )
+            mask = mask & search_mask
 
         df_filtered = (
             df_res[mask]
@@ -1800,13 +1894,64 @@ def render_asset_tab(
 
         if not df_filtered.empty:
             st.markdown("### Dettaglio Titolo e Analoghi Storici")
+
+            nav_idx_key = f"{section_key}_nav_idx"
+            last_tbl_sel_key = f"{section_key}_last_tbl_sel"
             sel_rows = event.selection.rows if event and event.selection else []
-            selected_idx = sel_rows[0] if sel_rows and sel_rows[0] < len(df_filtered) else 0
+            tbl_idx = sel_rows[0] if sel_rows and sel_rows[0] < len(df_filtered) else None
+
+            if tbl_idx is not None and tbl_idx != st.session_state.get(last_tbl_sel_key):
+                st.session_state[nav_idx_key] = tbl_idx
+                st.session_state[last_tbl_sel_key] = tbl_idx
+
+            selected_idx = int(st.session_state.get(nav_idx_key, 0))
+            if selected_idx >= len(df_filtered) or selected_idx < 0:
+                selected_idx = 0
+                st.session_state[nav_idx_key] = 0
+
+            nav_prev, nav_sel, nav_next = st.columns([1, 2.6, 1])
+            with nav_prev:
+                if st.button(
+                    "← Precedente",
+                    disabled=selected_idx <= 0,
+                    width="stretch",
+                    key=f"{section_key}_prev_btn",
+                ):
+                    st.session_state[nav_idx_key] = selected_idx - 1
+                    st.rerun()
+
+            with nav_sel:
+                options_labels = [
+                    f"{i + 1}. {r['Ticker']} — {r['Azienda']}"
+                    for i, r in df_filtered.iterrows()
+                ]
+                chosen_label = st.selectbox(
+                    "Vai al titolo",
+                    options=options_labels,
+                    index=selected_idx,
+                    label_visibility="collapsed",
+                    key=f"{section_key}_nav_selectbox_{selected_idx}",
+                )
+                chosen_idx = options_labels.index(chosen_label)
+                if chosen_idx != selected_idx:
+                    st.session_state[nav_idx_key] = chosen_idx
+                    st.rerun()
+
+            with nav_next:
+                if st.button(
+                    "Successivo →",
+                    disabled=selected_idx >= len(df_filtered) - 1,
+                    width="stretch",
+                    key=f"{section_key}_next_btn",
+                ):
+                    st.session_state[nav_idx_key] = selected_idx + 1
+                    st.rerun()
+
             detail_row = df_filtered.iloc[selected_idx]
             selected_ticker = str(detail_row["Ticker"])
             st.caption(
                 f"Titolo selezionato: **{selected_ticker}** — {detail_row.get('Azienda', '')} "
-                "(clicca una riga nella tabella sopra per cambiare)"
+                f"({selected_idx + 1} di {len(df_filtered)})"
             )
 
             render_price_and_analogs_detail(
@@ -2147,7 +2292,15 @@ def render_sell_portfolio_tab():
     )
 
 
-# --- HEADER & SEZIONI ---
+# --- SIDEBAR & HEADER ---
+with st.sidebar:
+    st.markdown("### Gestione dati")
+    st.caption("Valutazioni in cache 3h, prezzi e analoghi 1h.")
+    if st.button("Svuota cache dati", width="stretch", key="sidebar_clear_cache"):
+        st.cache_data.clear()
+        st.success("Cache svuotata. Riesegui l'analisi per aggiornare i dati.")
+        st.rerun()
+
 st.title("Scanner Mercati")
 
 tab_azioni, tab_etf, tab_sell = st.tabs([
