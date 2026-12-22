@@ -2138,7 +2138,7 @@ def compute_price_structure_signal(
     """
     default_out = {
         "stato": "Neutro",
-        "badge": "➖ Neutro",
+        "badge": "― Neutro",
         "confidenza": "Bassa",
         "prezzo_rif": np.nan,
         "supporto": np.nan,
@@ -2215,7 +2215,7 @@ def compute_price_structure_signal(
             )
     else:
         stato = "Neutro"
-        badge = "➖ Neutro"
+        badge = "― Neutro"
         conf = "Media" if len(closes) >= 50 else "Bassa"
         motivo = (
             f"Fascia laterale tra supporto {support:.2f} ({dist_supp_pct:+.2f}%) "
@@ -2246,6 +2246,15 @@ def render_structure_signal_box(
     """Mostra in Dettaglio Titolo il box Breakdown / Rialzista / Neutro con emoji e grafico livelli."""
     sig = compute_price_structure_signal(price_df, detail_row=detail_row)
     stato = sig["stato"]
+    badge_html = (
+        f"<span style='color:#ef4444;font-weight:700;'>📉 Breakdown</span>"
+        if stato == "Breakdown"
+        else (
+            f"<span style='color:#22c55e;font-weight:700;'>📈 Rialzista</span>"
+            if stato == "Rialzista"
+            else "<span style='color:#f1f5f9;font-weight:700;'>― Neutro</span>"
+        )
+    )
     with st.expander(
         f"Struttura tecnica — {sig['badge']} (confidenza {sig['confidenza']})",
         expanded=True,
@@ -2260,34 +2269,48 @@ def render_structure_signal_box(
             unsafe_allow_html=True,
         )
         l3.markdown(
-            f"{'👉 ' if stato == 'Neutro' else ''}<span style='color:#cbd5e1;font-weight:700;'>➖ Neutro</span> (fascia laterale)",
+            f"{'👉 ' if stato == 'Neutro' else ''}<span style='color:#f1f5f9;font-weight:700;'>― Neutro</span> (fascia laterale)",
             unsafe_allow_html=True,
         )
 
         s1, s2, s3, s4 = st.columns(4)
-        s1.metric("Stato struttura", sig["badge"], f"Conf. {sig['confidenza']}")
+        with s1:
+            st.markdown(
+                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
+                f"border-radius:10px;padding:12px 14px;'>"
+                f"<div style='font-size:0.875rem;color:#94a3b8;'>Stato struttura</div>"
+                f"<div style='font-size:1.5rem;margin:4px 0;'>{badge_html}</div>"
+                f"<div style='font-size:0.8rem;color:#cbd5e1;'>Conf. {sig['confidenza']}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
         s2.metric(
             "Supporto 60gg",
             f"{sig['supporto']:.2f}" if pd.notna(sig["supporto"]) else "N/D",
             f"{sig['dist_supp_pct']:+.2f}% vs prezzo" if pd.notna(sig["dist_supp_pct"]) else None,
+            delta_color="off",
         )
         s3.metric(
             "Resistenza 60gg",
             f"{sig['resistenza']:.2f}" if pd.notna(sig["resistenza"]) else "N/D",
             f"{sig['dist_res_pct']:+.2f}% vs prezzo" if pd.notna(sig["dist_res_pct"]) else None,
+            delta_color="off",
         )
         s4.metric(
             "SMA20 / SMA50",
             f"{sig['sma20']:.2f}" if pd.notna(sig["sma20"]) else "N/D",
             f"SMA50: {sig['sma50']:.2f}" if pd.notna(sig["sma50"]) else None,
+            delta_color="off",
         )
         st.caption(sig["motivo"])
 
         if price_df is not None and not price_df.empty and len(price_df) >= 20:
-            df_t = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
-            df_t["SMA20"] = pd.to_numeric(df_t["Close"], errors="coerce").rolling(20).mean()
-            df_t["SMA50"] = pd.to_numeric(df_t["Close"], errors="coerce").rolling(50).mean()
-            df_win = df_t.tail(min(len(df_t), 140)).copy()
+            df_win = (
+                price_df.sort_values("Data")
+                .drop_duplicates(subset=["Data"])
+                .tail(min(len(price_df), 140))
+                .copy()
+            )
 
             base = alt.Chart(df_win).encode(x=alt.X("Data:T", title="Data"))
             l_close = base.mark_line(color="#e2e8f0", strokeWidth=1.8).encode(
@@ -2297,13 +2320,7 @@ def render_structure_signal_box(
                     alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
                 ],
             )
-            l_sma20 = base.mark_line(color="#38bdf8", strokeWidth=1.3, strokeDash=[4, 2]).encode(
-                y="SMA20:Q"
-            )
-            l_sma50 = base.mark_line(color="#f59e0b", strokeWidth=1.3, strokeDash=[2, 2]).encode(
-                y="SMA50:Q"
-            )
-            layers = [l_close, l_sma20, l_sma50]
+            layers = [l_close]
             if pd.notna(sig["supporto"]):
                 layers.append(
                     alt.Chart(pd.DataFrame({"y": [float(sig["supporto"])]}))
@@ -2319,7 +2336,7 @@ def render_structure_signal_box(
             st.altair_chart(
                 alt.layer(*layers).properties(
                     height=200,
-                    title=f"{selected_ticker} — Prezzo, SMA20/SMA50, Supporto (rosso) e Resistenza (verde)",
+                    title=f"{selected_ticker} — Prezzo, Supporto (rosso) e Resistenza (verde)",
                 ),
                 width="stretch",
             )
