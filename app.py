@@ -499,9 +499,9 @@ def _safe_pos_float(val) -> float | None:
     return None
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
+@st.cache_data(ttl=10800, show_spinner=False)
 def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 24h."""
+    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 3h."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
@@ -547,7 +547,7 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
 
 
 def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
-    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 24h via snapshot)."""
+    """Calcola mediane settoriali P/E e P/B sull'intero indice (cached 3h via snapshot)."""
     snap = fetch_valuation_snapshot(index_tickers)
     rows = []
     for sym, info in snap.items():
@@ -584,7 +584,7 @@ def enrich_with_fair_value(
 ) -> pd.DataFrame:
     """
     Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
-    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 24h).
+    - FTSE MIB, CAC 40 e (di default) S&P 500: su indice completo (cache 3h).
     - ETF: esclusi dal confronto settoriale (Fair Value / Scost. FV -> N/D).
     """
     out = df_res.copy()
@@ -1176,9 +1176,9 @@ def render_valuation_box(
         if mercato == "ETF":
             bench_note = "ETF esclusi dal confronto settoriale (Fair Value non applicabile)."
         elif mercato in ("FTSE MIB", "CAC 40"):
-            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 24h)."
+            bench_note = f"Mediane settoriali calcolate sull'intero indice {mercato} (cache 3h)."
         elif mercato == "S&P 500" and include_sp500_benchmark:
-            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 24h)."
+            bench_note = "Mediane settoriali calcolate sull'intero S&P 500 (cache 3h)."
         else:
             bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
 
@@ -1577,7 +1577,7 @@ def render_asset_tab(
         include_sp500_bench = True
         if allow_market_baskets:
             include_sp500_bench = st.checkbox(
-                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
+                "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
                 value=True,
                 key=sp500_bench_key,
                 help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona solo se vuoi usare il sottoinsieme corrente per l'S&P 500.",
@@ -2006,7 +2006,7 @@ def render_sell_portfolio_tab():
             k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
         include_sp500_sell = st.checkbox(
-            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 24h)",
+            "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
             value=True,
             key="sell_sp500_bench",
             help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona se vuoi evitare di scaricare i 500 titoli USA.",
@@ -2182,3 +2182,4 @@ with tab_etf:
 
 with tab_sell:
     render_sell_portfolio_tab()
+```[cite: 5]
