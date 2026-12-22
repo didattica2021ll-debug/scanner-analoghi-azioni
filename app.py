@@ -2185,19 +2185,28 @@ def compute_price_structure_signal(
         last_p < support and last_p < sma20 and last_p < sma50
     )
 
+    drawdown_60_pct = ((last_p / resistance) - 1.0) * 100.0 if resistance > 0 else 0.0
+    is_soft_breakdown = (
+        drawdown_60_pct <= -45.0
+        and last_p < sma50 * 0.95
+        and last_p <= sma20 * 1.03
+    )
+
     is_bullish_breakout = last_p > resistance * (1.0 + breakout_tol_pct / 100.0)
     is_bullish_trend = (last_p > sma20) and (sma20 >= sma50 * 0.995) and (last_p > support * 1.03)
     knn_supports_bull = (pd.notna(knn_med) and knn_med > 1.5) and (
         pd.isna(knn_p10) or knn_p10 > -18.0
     )
 
-    if is_breakdown:
+    if is_breakdown or is_soft_breakdown:
         stato = "Breakdown"
         badge = "📉 Breakdown"
-        conf = "Alta" if (last_p < sma20 and last_p < sma50) else "Media"
+        conf = "Alta" if (is_breakdown and last_p < sma20 and last_p < sma50) else "Media"
         motivo = (
-            f"Prezzo ({last_p:.2f}) sotto il supporto {lookback_days}gg ({support:.2f}, "
-            f"{dist_supp_pct:+.2f}%) con pressione ribassista."
+            f"Pressione ribassista marcata: {drawdown_60_pct:.1f}% dal max 60gg ({resistance:.2f}), "
+            f"sotto SMA50 ({sma50:.2f})."
+            if is_soft_breakdown and not is_breakdown
+            else f"Prezzo ({last_p:.2f}) sotto il supporto {lookback_days}gg ({support:.2f}, {dist_supp_pct:+.2f}%)."
         )
     elif is_bullish_breakout or (is_bullish_trend and (pd.isna(knn_med) or knn_supports_bull or knn_med >= 0.0)):
         stato = "Rialzista"
