@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import string
+import time
 from urllib.parse import quote
 
 import altair as alt
@@ -506,50 +507,83 @@ def _safe_pos_float(val) -> float | None:
 
 
 @st.cache_data(ttl=10800, show_spinner=False)
-def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
     """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con cache 3h."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
 
-    def _fetch_one(sym: str) -> tuple[str, dict]:
-        try:
-            info = yf.Ticker(sym).info or {}
-            quote_type = str(info.get("quoteType") or "").strip().upper()
-            sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
-            pe = _safe_pos_float(info.get("trailingPE"))
-            fwd_pe = _safe_pos_float(info.get("forwardPE"))
-            pb = _safe_pos_float(info.get("priceToBook"))
-            target_mean = _safe_pos_float(info.get("targetMeanPrice"))
-            eps = _safe_pos_float(info.get("trailingEps"))
-            bvps = _safe_pos_float(info.get("bookValue"))
-            return sym, {
-                "QuoteType": quote_type,
-                "Settore": sector if sector else "N/D",
-                "PE": pe if pe is not None else fwd_pe,
-                "PB": pb,
-                "TargetPrice": target_mean,
-                "EPS": eps,
-                "BVPS": bvps,
-            }
-        except Exception:
-            return sym, {
-                "QuoteType": "",
-                "Settore": "N/D",
-                "PE": None,
-                "PB": None,
-                "TargetPrice": None,
-                "EPS": None,
-                "BVPS": None,
-            }
+    def _fetch_one(sym: str) -> tuple[str, dict, bool]:
+        empty_payload = {
+            "QuoteType": "",
+            "Settore": "N/D",
+            "PE": None,
+            "PB": None,
+            "TargetPrice": None,
+            "EPS": None,
+            "BVPS": None,
+        }
+        for attempt in range(2):
+            try:
+                info = yf.Ticker(sym).info or {}
+                quote_type = str(info.get("quoteType") or "").strip().upper()
+                sector = str(info.get("sector") or info.get("quoteType") or "").strip()
+                pe = _safe_pos_float(info.get("trailingPE"))
+                fwd_pe = _safe_pos_float(info.get("forwardPE"))
+                pb = _safe_pos_float(info.get("priceToBook"))
+                target_mean = _safe_pos_float(info.get("targetMeanPrice"))
+                eps = _safe_pos_float(info.get("trailingEps"))
+                bvps = _safe_pos_float(info.get("bookValue"))
+                pe_eff = pe if pe is not None else fwd_pe
 
-    max_workers = min(8, max(1, len(tickers)))
+                has_any_data = bool(
+                    sector
+                    or pe_eff is not None
+                    or pb is not None
+                    or target_mean is not None
+                    or eps is not None
+                    or bvps is not None
+                )
+                if has_any_data:
+                    return sym, {
+                        "QuoteType": quote_type,
+                        "Settore": sector if sector else "N/D",
+                        "PE": pe_eff,
+                        "PB": pb,
+                        "TargetPrice": target_mean,
+                        "EPS": eps,
+                        "BVPS": bvps,
+                    }, True
+            except Exception:
+                pass
+            if attempt == 0:
+                time.sleep(0.35 * (attempt + 1))
+
+        return sym, empty_payload, False
+
+    max_workers = min(4, max(1, len(tickers)))
+    failed_syms: list[str] = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
-            sym, payload = fut.result()
+            sym, payload, ok = fut.result()
             out[sym] = payload
+            if not ok:
+                failed_syms.append(sym)
 
+    out["_failed"] = failed_syms
     return out
+
+
+def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
+    """Recupera settore, multipli (P/E, P/B) e target consenso senza fissare in cache i fallimenti."""
+    tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
+    raw = dict(_fetch_valuation_snapshot_cached(tickers))
+    failed = set(raw.pop("_failed", []) or [])
+
+    if failed:
+        _fetch_valuation_snapshot_cached.clear()
+
+    return raw
 
 
 def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, float], dict[str, float]]:
