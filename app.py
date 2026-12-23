@@ -3,6 +3,7 @@ import html
 import io
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 import string
@@ -512,6 +513,94 @@ def _safe_pos_float(val) -> float | None:
     return None
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_fallback_valuations() -> dict[str, dict]:
+    """Carica multipli e settori di riserva da data/valuations_fallback.csv se presente."""
+    csv_path = Path("data/valuations_fallback.csv")
+    if not csv_path.exists():
+        return {}
+    try:
+        df = pd.read_csv(csv_path)
+    except Exception:
+        return {}
+
+    out: dict[str, dict] = {}
+    for _, r in df.iterrows():
+        sym = str(r.get("Ticker", "")).strip().upper()
+        if not sym:
+            continue
+        qtype = str(r.get("QuoteType", "EQUITY") or "EQUITY").strip().upper()
+        sector = str(r.get("Settore", "N/D") or "N/D").strip()
+        pe = _safe_pos_float(r.get("PE"))
+        pb = _safe_pos_float(r.get("PB"))
+        target_p = _safe_pos_float(r.get("TargetPrice"))
+        eps = _safe_pos_float(r.get("EPS"))
+        bvps = _safe_pos_float(r.get("BVPS"))
+        has_any = any(x is not None for x in (pe, pb, target_p, eps, bvps))
+        out[sym] = {
+            "QuoteType": qtype,
+            "Settore": sector if sector else "N/D",
+            "PE": pe,
+            "PB": pb,
+            "TargetPrice": target_p,
+            "EPS": eps,
+            "BVPS": bvps,
+            "_ok": (qtype == "ETF") or has_any,
+            "_reason": "fallback_csv",
+        }
+    return out
+
+
+def _merge_with_fallback(sym: str, entry: dict | None, fallback_map: dict[str, dict]) -> dict:
+    """Completa i campi mancanti di un record con il fallback CSV, senza sovrascrivere i dati validi."""
+    empty = {
+        "QuoteType": "",
+        "Settore": "N/D",
+        "PE": None,
+        "PB": None,
+        "TargetPrice": None,
+        "EPS": None,
+        "BVPS": None,
+        "_ok": False,
+        "_reason": "info_vuoto",
+        "_used_fallback": False,
+    }
+    base = dict(empty)
+    if entry:
+        base.update(entry)
+
+    fb = fallback_map.get(sym)
+    if not fb:
+        base.setdefault("_used_fallback", False)
+        return base
+
+    used_fb = False
+    if not base.get("QuoteType") and fb.get("QuoteType"):
+        base["QuoteType"] = fb["QuoteType"]
+        used_fb = True
+    if (not base.get("Settore") or base.get("Settore") == "N/D") and fb.get("Settore") not in (None, "", "N/D"):
+        base["Settore"] = fb["Settore"]
+        used_fb = True
+
+    for field in ("PE", "PB", "TargetPrice", "EPS", "BVPS"):
+        if _safe_pos_float(base.get(field)) is None and _safe_pos_float(fb.get(field)) is not None:
+            base[field] = fb[field]
+            used_fb = True
+
+    has_any = any(
+        _safe_pos_float(base.get(f)) is not None
+        for f in ("PE", "PB", "TargetPrice", "EPS", "BVPS")
+    )
+    is_etf = str(base.get("QuoteType", "")).upper() == "ETF"
+    if is_etf or has_any:
+        prev_reason = str(base.get("_reason", ""))
+        base["_ok"] = True
+        base["_reason"] = "fallback_csv" if prev_reason in ("", "info_vuoto", "auth_401_429", "circuit_open_401", "multipli_assenti") else "parziale_fallback"
+
+    base["_used_fallback"] = used_fb
+    return base
+
+
 @st.cache_data(ttl=10800, show_spinner=False)
 def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
     """Recupera settore e multipli da yfinance con circuit breaker su 401/429."""
@@ -588,9 +677,10 @@ def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str
 
 
 def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Wrapper con cache sessione per i record falliti, evitando loop su errori 401/429."""
+    """Wrapper con cache sessione e fallback CSV per evitare N/D quando Yahoo risponde 401/429."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     cached = _fetch_valuation_snapshot_cached(tickers)
+    fallback_map = load_fallback_valuations()
     failed_cache = st.session_state.setdefault("_fv_failed_cache", {})
     now = time.time()
     out: dict[str, dict] = {}
@@ -599,15 +689,16 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
     for sym in tickers:
         entry = cached.get(sym)
         if entry and entry.get("_ok"):
-            out[sym] = entry
+            out[sym] = _merge_with_fallback(sym, entry, fallback_map)
             failed_cache.pop(sym, None)
         elif entry and entry.get("_reason") in ("auth_401_429", "circuit_open_401"):
-            failed_cache[sym] = {"ts": now, "data": entry}
-            out[sym] = entry
+            merged = _merge_with_fallback(sym, entry, fallback_map)
+            failed_cache[sym] = {"ts": now, "data": merged}
+            out[sym] = merged
         else:
             prev = failed_cache.get(sym)
             if prev and (now - prev.get("ts", 0.0)) < 300:
-                out[sym] = prev["data"]
+                out[sym] = _merge_with_fallback(sym, prev["data"], fallback_map)
             else:
                 retry_syms.append(sym)
 
@@ -615,11 +706,12 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
         fresh_map = _fetch_valuation_snapshot_cached(tuple(retry_syms))
         for sym in retry_syms:
             fresh = fresh_map.get(sym, cached.get(sym, {}))
-            if fresh.get("_ok"):
+            merged = _merge_with_fallback(sym, fresh, fallback_map)
+            if merged.get("_ok"):
                 failed_cache.pop(sym, None)
             else:
-                failed_cache[sym] = {"ts": now, "data": fresh}
-            out[sym] = fresh
+                failed_cache[sym] = {"ts": now, "data": merged}
+            out[sym] = merged
 
     return out
 
@@ -670,7 +762,9 @@ def enrich_with_fair_value(
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
     snap = fetch_valuation_snapshot(tickers)
 
-    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals, qtypes = [], [], [], [], [], [], []
+    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals, qtypes, fb_flags = (
+        [], [], [], [], [], [], [], []
+    )
     for _, row in out.iterrows():
         t = str(row["Ticker"]).upper()
         info = snap.get(t, {})
@@ -681,6 +775,7 @@ def enrich_with_fair_value(
         target_vals.append(info.get("TargetPrice"))
         eps_vals.append(info.get("EPS"))
         bvps_vals.append(info.get("BVPS"))
+        fb_flags.append(bool(info.get("_used_fallback", False)))
 
     out["_QuoteType"] = qtypes
     out["Settore"] = sectors
@@ -689,6 +784,7 @@ def enrich_with_fair_value(
     out["_TargetPrice"] = target_vals
     out["_EPS"] = eps_vals
     out["_BVPS"] = bvps_vals
+    out["_UsedFallback"] = fb_flags
 
     inferred_markets = resolve_markets(tickers, "")
     effective_market = out["Mercato"].astype(str).where(
@@ -1236,6 +1332,7 @@ def render_valuation_box(
     pe_sec = detail_row.get("P/E Settore", np.nan)
     pb = detail_row.get("P/B", np.nan)
     pb_sec = detail_row.get("P/B Settore", np.nan)
+    used_fb = bool(detail_row.get("_UsedFallback", False))
 
     with st.expander(f"Fair Value & Settore ({settore}) — {val_label}", expanded=True):
         v1, v2, v3, v4 = st.columns(4)
@@ -1271,8 +1368,9 @@ def render_valuation_box(
         else:
             bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
 
+        fb_note = " · Dati integrati da fallback CSV." if used_fb else ""
         st.caption(
-            f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata."
+            f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata.{fb_note}"
         )
 
 
