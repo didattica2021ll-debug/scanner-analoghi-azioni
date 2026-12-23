@@ -547,12 +547,13 @@ def load_fallback_valuations() -> dict[str, dict]:
             "BVPS": bvps,
             "_ok": (qtype == "ETF") or has_any,
             "_reason": "fallback_csv",
+            "_source": "fallback_csv",
         }
     return out
 
 
 def _merge_with_fallback(sym: str, entry: dict | None, fallback_map: dict[str, dict]) -> dict:
-    """Completa i campi mancanti di un record con il fallback CSV, senza sovrascrivere i dati validi."""
+    """Logica live-first: i dati live validi prevalgono; il CSV completa solo i buchi o i fallimenti."""
     empty = {
         "QuoteType": "",
         "Settore": "N/D",
@@ -564,38 +565,59 @@ def _merge_with_fallback(sym: str, entry: dict | None, fallback_map: dict[str, d
         "_ok": False,
         "_reason": "info_vuoto",
         "_used_fallback": False,
+        "_source": "none",
     }
+    live = dict(entry or {})
+    live_ok = bool(live.get("_ok")) and str(live.get("_reason", "")) == "ok"
+
     base = dict(empty)
-    if entry:
-        base.update(entry)
+    base["_reason"] = str(live.get("_reason", "info_vuoto"))
+
+    if live.get("QuoteType"):
+        base["QuoteType"] = str(live["QuoteType"]).strip().upper()
+    if live.get("Settore") and str(live.get("Settore")).strip() not in ("", "N/D"):
+        base["Settore"] = str(live["Settore"]).strip()
+    for field in ("PE", "PB", "TargetPrice", "EPS", "BVPS"):
+        val = _safe_pos_float(live.get(field))
+        if val is not None:
+            base[field] = val
 
     fb = fallback_map.get(sym)
-    if not fb:
-        base.setdefault("_used_fallback", False)
-        return base
-
     used_fb = False
-    if not base.get("QuoteType") and fb.get("QuoteType"):
-        base["QuoteType"] = fb["QuoteType"]
-        used_fb = True
-    if (not base.get("Settore") or base.get("Settore") == "N/D") and fb.get("Settore") not in (None, "", "N/D"):
-        base["Settore"] = fb["Settore"]
-        used_fb = True
 
-    for field in ("PE", "PB", "TargetPrice", "EPS", "BVPS"):
-        if _safe_pos_float(base.get(field)) is None and _safe_pos_float(fb.get(field)) is not None:
-            base[field] = fb[field]
+    if fb:
+        if not base.get("QuoteType") and fb.get("QuoteType"):
+            base["QuoteType"] = fb["QuoteType"]
             used_fb = True
+        if (not base.get("Settore") or base.get("Settore") == "N/D") and fb.get("Settore") not in (None, "", "N/D"):
+            base["Settore"] = fb["Settore"]
+            used_fb = True
+        for field in ("PE", "PB", "TargetPrice", "EPS", "BVPS"):
+            fb_val = _safe_pos_float(fb.get(field))
+            if _safe_pos_float(base.get(field)) is None and fb_val is not None:
+                base[field] = fb_val
+                used_fb = True
 
     has_any = any(
         _safe_pos_float(base.get(f)) is not None
         for f in ("PE", "PB", "TargetPrice", "EPS", "BVPS")
     )
     is_etf = str(base.get("QuoteType", "")).upper() == "ETF"
-    if is_etf or has_any:
-        prev_reason = str(base.get("_reason", ""))
+
+    if live_ok and not used_fb:
         base["_ok"] = True
-        base["_reason"] = "fallback_csv" if prev_reason in ("", "info_vuoto", "auth_401_429", "circuit_open_401", "multipli_assenti") else "parziale_fallback"
+        base["_source"] = "live"
+    elif live_ok and used_fb:
+        base["_ok"] = True
+        base["_reason"] = "parziale_fallback"
+        base["_source"] = "misto"
+    elif is_etf or has_any:
+        base["_ok"] = True
+        base["_reason"] = "fallback_csv"
+        base["_source"] = "fallback_csv"
+    else:
+        base["_ok"] = False
+        base["_source"] = "none"
 
     base["_used_fallback"] = used_fb
     return base
@@ -762,8 +784,8 @@ def enrich_with_fair_value(
     tickers = tuple(out["Ticker"].astype(str).str.upper().unique().tolist())
     snap = fetch_valuation_snapshot(tickers)
 
-    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals, qtypes, fb_flags = (
-        [], [], [], [], [], [], [], []
+    sectors, pe_vals, pb_vals, target_vals, eps_vals, bvps_vals, qtypes, fb_flags, sources = (
+        [], [], [], [], [], [], [], [], []
     )
     for _, row in out.iterrows():
         t = str(row["Ticker"]).upper()
@@ -776,6 +798,7 @@ def enrich_with_fair_value(
         eps_vals.append(info.get("EPS"))
         bvps_vals.append(info.get("BVPS"))
         fb_flags.append(bool(info.get("_used_fallback", False)))
+        sources.append(str(info.get("_source", "none")))
 
     out["_QuoteType"] = qtypes
     out["Settore"] = sectors
@@ -785,6 +808,7 @@ def enrich_with_fair_value(
     out["_EPS"] = eps_vals
     out["_BVPS"] = bvps_vals
     out["_UsedFallback"] = fb_flags
+    out["_Source"] = sources
 
     inferred_markets = resolve_markets(tickers, "")
     effective_market = out["Mercato"].astype(str).where(
@@ -1332,7 +1356,7 @@ def render_valuation_box(
     pe_sec = detail_row.get("P/E Settore", np.nan)
     pb = detail_row.get("P/B", np.nan)
     pb_sec = detail_row.get("P/B Settore", np.nan)
-    used_fb = bool(detail_row.get("_UsedFallback", False))
+    source = str(detail_row.get("_Source", "none"))
 
     with st.expander(f"Fair Value & Settore ({settore}) — {val_label}", expanded=True):
         v1, v2, v3, v4 = st.columns(4)
@@ -1368,9 +1392,17 @@ def render_valuation_box(
         else:
             bench_note = "Mediane settoriali sul perimetro disponibile (benchmark S&P 500 disattivato)."
 
-        fb_note = " · Dati integrati da fallback CSV." if used_fb else ""
+        if source == "live":
+            src_note = "Fonte multipli: live Yahoo Finance."
+        elif source == "misto":
+            src_note = "Fonte multipli: live + integrazione CSV."
+        elif source == "fallback_csv":
+            src_note = "Fonte multipli: fallback CSV (Yahoo non disponibile o bloccato)."
+        else:
+            src_note = "Fonte multipli: non disponibile."
+
         st.caption(
-            f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata.{fb_note}"
+            f"{bench_note} Soglie: ≤ -15% Sottovalutata, ≥ +15% Sopravvalutata. · {src_note}"
         )
 
 
