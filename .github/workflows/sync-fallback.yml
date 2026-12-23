@@ -1,0 +1,114 @@
+name: Sync valuations fallback CSV
+
+on:
+  schedule:
+    - cron: "0 19 * * 1-5" # Lun-Ven 19:00 UTC (dopo chiusura MIB/USA)
+  workflow_dispatch: # Ti permette di lanciarlo a mano quando vuoi
+
+permissions:
+  contents: write
+
+jobs:
+  update-csv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas yfinance requests lxml html5lib
+
+      - name: Incremental update of valuations_fallback.csv
+        run: |
+          python - <<'EOF'
+          import io, time
+          from pathlib import Path
+          import pandas as pd
+          import requests
+          import yfinance as yf
+
+          path = Path("data/valuations_fallback.csv")
+          cols = ["Ticker", "QuoteType", "Settore", "PE", "PB", "TargetPrice", "EPS", "BVPS"]
+
+          if path.exists():
+              base = pd.read_csv(path)
+          else:
+              base = pd.DataFrame(columns=cols)
+
+          for c in cols:
+              if c not in base.columns:
+                  base[c] = None
+
+          base["Ticker"] = base["Ticker"].astype(str).str.strip().str.upper()
+          base = base[base["Ticker"] != ""].drop_duplicates(subset=["Ticker"], keep="first").set_index("Ticker")
+
+          mib = [
+              "A2A.MI","AMP.MI","AVIO.MI","AZM.MI","BAMI.MI","BC.MI","BGN.MI","BMED.MI",
+              "BMPS.MI","BPE.MI","BZU.MI","CPR.MI","ENEL.MI","ENI.MI","FBK.MI","FCT.MI",
+              "G.MI","HER.MI","IG.MI","INW.MI","ISP.MI","LDO.MI","LTMC.MI","MB.MI",
+              "MONC.MI","NEXI.MI","PIRC.MI","PRY.MI","PST.MI","RACE.MI","RNO.MI","SPM.MI",
+              "SRG.MI","STLAM.MI","STMMI.MI","TEN.MI","TIT.MI","TPRO.MI","TRN.MI","UCG.MI","UNI.MI",
+          ]
+
+          sp500 = []
+          try:
+              html = requests.get(
+                  "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+                  headers={"User-Agent": "Mozilla/5.0"},
+                  timeout=20,
+              ).text
+              sp500 = (
+                  pd.read_html(io.StringIO(html))[0]["Symbol"]
+                  .astype(str).str.replace(".", "-", regex=False).str.strip().str.upper().tolist()
+              )
+          except Exception as e:
+              print(f"Avviso S&P 500 fetch: {e}")
+
+          tickers = sorted(set(base.index.tolist()) | set(mib) | set(sp500))
+
+          for sym in tickers:
+              if sym not in base.index:
+                  base.loc[sym, ["QuoteType", "Settore", "PE", "PB", "TargetPrice", "EPS", "BVPS"]] = [
+                      "EQUITY", "N/D", None, None, None, None, None
+                  ]
+              try:
+                  info = yf.Ticker(sym).info or {}
+              except Exception:
+                  info = {}
+
+              updates = {
+                  "QuoteType": info.get("quoteType"),
+                  "Settore": info.get("sector"),
+                  "PE": info.get("trailingPE") or info.get("forwardPE"),
+                  "PB": info.get("priceToBook"),
+                  "TargetPrice": info.get("targetMeanPrice"),
+                  "EPS": info.get("trailingEps"),
+                  "BVPS": info.get("bookValue"),
+              }
+              for k, v in updates.items():
+                  if v is not None and v != "" and v != "N/D":
+                      base.loc[sym, k] = v
+
+              time.sleep(0.2)
+
+          out = base.reset_index().sort_values("Ticker")[cols]
+          path.parent.mkdir(parents=True, exist_ok=True)
+          out.to_csv(path, index=False)
+          print(f"Aggiornati {len(out)} ticker in {path}")
+          EOF
+
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/valuations_fallback.csv
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: sync valuations_fallback.csv from Yahoo Finance"
+            git push
+          else
+            echo "Nessuna modifica rilevata."
+          fi
