@@ -1,0 +1,52 @@
+Ticker,QuoteType,Settore,PE,PB,TargetPrice,EPS,BVPS
+A2A.MI,EQUITY,Utilities,12.5,1.65,2.25,0.18,1.35
+AMP.MI,EQUITY,Healthcare,24.0,4.20,31.00,1.25,7.30
+AVIO.MI,EQUITY,Industrials,18.0,2.10,15.50,0.80,7.20
+AZM.MI,EQUITY,Financial Services,7.8,1.20,27.50,3.40,22.00
+BAMI.MI,EQUITY,Financial Services,7.6,0.95,7.80,1.02,8.10
+BC.MI,EQUITY,Consumer Cyclical,16.5,2.80,11.80,0.70,4.20
+BGN.MI,EQUITY,Financial Services,13.5,2.60,44.00,3.25,16.80
+BMED.MI,EQUITY,Financial Services,10.2,1.95,12.80,1.25,6.50
+BMPS.MI,EQUITY,Financial Services,8.5,0.95,6.20,0.72,6.50
+BPE.MI,EQUITY,Financial Services,7.4,0.92,6.60,0.89,7.10
+BZU.MI,EQUITY,Basic Materials,9.8,1.30,42.00,4.30,32.00
+CPR.MI,EQUITY,Consumer Defensive,22.0,3.40,7.20,0.33,2.10
+ENEL.MI,EQUITY,Utilities,11.2,1.85,7.60,0.68,4.10
+ENI.MI,EQUITY,Energy,9.2,0.85,16.50,1.52,16.40
+FBK.MI,EQUITY,Financial Services,23.5,4.10,16.20,0.69,3.95
+FCT.MI,EQUITY,Industrials,15.0,1.45,7.40,0.49,5.10
+G.MI,EQUITY,Financial Services,11.8,1.45,28.50,2.40,19.60
+HER.MI,EQUITY,Utilities,10.5,1.10,3.80,0.36,3.45
+IG.MI,EQUITY,Industrials,14.5,2.20,18.50,1.28,8.40
+INW.MI,EQUITY,Communication Services,21.0,3.80,11.50,0.55,3.00
+ISP.MI,EQUITY,Financial Services,8.6,1.15,4.10,0.47,3.55
+LDO.MI,EQUITY,Industrials,17.5,2.40,29.00,1.65,12.00
+LTMC.MI,EQUITY,Financial Services,11.0,1.40,9.50,0.86,6.80
+MB.MI,EQUITY,Financial Services,9.4,1.10,16.80,1.78,15.20
+MONC.MI,EQUITY,Consumer Cyclical,24.5,5.10,64.00,2.60,12.50
+NEXI.MI,EQUITY,Financial Services,12.0,0.85,6.80,0.56,7.90
+PIRC.MI,EQUITY,Consumer Cyclical,19.0,3.10,61.00,3.20,19.60
+PRY.MI,EQUITY,Industrials,22.5,4.40,68.00,3.00,15.40
+PST.MI,EQUITY,Financial Services,9.8,1.60,14.50,1.48,9.00
+RACE.MI,EQUITY,Consumer Cyclical,48.0,22.00,450.00,9.30,20.40
+RNO.MI,EQUITY,Consumer Cyclical,8.0,0.90,46.00,5.70,51.00
+SPM.MI,EQUITY,Energy,11.5,2.30,2.75,0.24,1.20
+SRG.MI,EQUITY,Utilities,12.2,1.40,4.90,0.40,3.50
+STLAM.MI,EQUITY,Consumer Cyclical,6.2,0.55,14.80,2.35,26.50
+STMMI.MI,EQUITY,Technology,16.0,1.35,28.00,1.75,20.70
+TEN.MI,EQUITY,Energy,10.0,1.15,17.50,1.75,15.20
+TIT.MI,EQUITY,Communication Services,14.0,0.80,0.32,0.02,0.40
+TPRO.MI,EQUITY,Industrials,13.5,1.80,12.00,0.89,6.60
+TRN.MI,EQUITY,Utilities,16.8,2.50,8.40,0.50,3.35
+UCG.MI,EQUITY,Financial Services,8.8,1.25,42.00,4.80,33.60
+UNI.MI,EQUITY,Financial Services,7.5,1.05,13.50,1.80,12.80
+AAPL,EQUITY,Technology,32.0,45.0,250.0,6.7,5.5
+MSFT,EQUITY,Technology,34.0,11.5,480.0,12.1,37.0
+NVDA,EQUITY,Technology,45.0,38.0,165.0,2.9,3.6
+AMZN,EQUITY,Consumer Cyclical,40.0,8.2,235.0,5.2,27.0
+GOOGL,EQUITY,Communication Services,23.0,6.8,210.0,7.9,27.5
+META,EQUITY,Communication Services,25.0,8.5,640.0,23.0,68.0
+BRK-B,EQUITY,Financial Services,21.0,1.6,490.0,21.5,280.0
+JPM,EQUITY,Financial Services,12.5,1.9,255.0,18.8,122.0
+XOM,EQUITY,Energy,13.5,1.8,132.0,8.4,72.0
+JNJ,EQUITY,Healthcare,15.0,4.8,168.0,10.2,31.0
