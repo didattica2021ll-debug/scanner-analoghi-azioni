@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import html
 import io
 import json
+import logging
 import re
 import secrets
 import string
@@ -15,6 +16,11 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
+
+# Silenzia i log verbosi di yfinance/requests (es. raffica di HTTP Error 401)
+for _lg in ("yfinance", "urllib3", "requests"):
+    logging.getLogger(_lg).setLevel(logging.CRITICAL)
+
 from scanner import (
     ETF_PRINCIPALI,
     NOMI_FTSE_MIB,
@@ -508,25 +514,33 @@ def _safe_pos_float(val) -> float | None:
 
 @st.cache_data(ttl=10800, show_spinner=False)
 def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Recupera settore, multipli (P/E, P/B) e target consenso da yfinance con retry su 401/429."""
+    """Recupera settore e multipli da yfinance con circuit breaker su 401/429."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     out: dict[str, dict] = {}
+    empty = {
+        "QuoteType": "",
+        "Settore": "N/D",
+        "PE": None,
+        "PB": None,
+        "TargetPrice": None,
+        "EPS": None,
+        "BVPS": None,
+        "_ok": False,
+        "_reason": "info_vuoto",
+    }
 
-    def _fetch_one(sym: str) -> tuple[str, dict]:
-        empty = {
-            "QuoteType": "",
-            "Settore": "N/D",
-            "PE": None,
-            "PB": None,
-            "TargetPrice": None,
-            "EPS": None,
-            "BVPS": None,
-            "_ok": False,
-            "_reason": "info_vuoto",
-        }
-        for attempt in range(3):
+    consecutive_auth_errors = 0
+    circuit_open = False
+
+    def _fetch_one(sym: str) -> tuple[str, dict, bool]:
+        nonlocal consecutive_auth_errors, circuit_open
+        if circuit_open:
+            return sym, {**empty, "_reason": "circuit_open_401"}, True
+
+        for attempt in range(2):
             try:
-                info = yf.Ticker(sym).info or {}
+                tkr = yf.Ticker(sym)
+                info = tkr.info or {}
                 quote_type = str(info.get("quoteType") or "").strip().upper()
                 sector = str(info.get("sector") or info.get("quoteType") or "N/D").strip()
                 pe = _safe_pos_float(info.get("trailingPE"))
@@ -536,15 +550,7 @@ def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str
                 eps = _safe_pos_float(info.get("trailingEps"))
                 bvps = _safe_pos_float(info.get("bookValue"))
                 has_any = any(x is not None for x in (pe, fwd_pe, pb, target_mean, eps, bvps))
-                if quote_type == "ETF":
-                    reason = "etf"
-                    ok = True
-                elif has_any:
-                    reason = "ok"
-                    ok = True
-                else:
-                    reason = "multipli_assenti"
-                    ok = False
+                ok = (quote_type == "ETF") or has_any
                 return sym, {
                     "QuoteType": quote_type,
                     "Settore": sector if sector else "N/D",
@@ -554,49 +560,67 @@ def _fetch_valuation_snapshot_cached(tickers_tuple: tuple[str, ...]) -> dict[str
                     "EPS": eps,
                     "BVPS": bvps,
                     "_ok": ok,
-                    "_reason": reason,
-                }
+                    "_reason": "ok" if ok else "multipli_assenti",
+                }, False
             except Exception as exc:
                 msg = str(exc)
-                if ("429" in msg or "401" in msg) and attempt < 2:
-                    time.sleep(0.8 * (attempt + 1))
-                    continue
-                return sym, {**empty, "_reason": f"errore:{type(exc).__name__}"}
-        return sym, empty
+                is_auth = ("401" in msg) or ("429" in msg) or ("Unauthorized" in msg)
+                if is_auth:
+                    consecutive_auth_errors += 1
+                    if consecutive_auth_errors >= 5:
+                        circuit_open = True
+                    if attempt == 0 and not circuit_open:
+                        time.sleep(0.5)
+                        continue
+                    return sym, {**empty, "_reason": "auth_401_429"}, True
+                return sym, {**empty, "_reason": f"errore:{type(exc).__name__}"}, False
 
-    max_workers = min(4, max(1, len(tickers)))
+        return sym, empty, False
+
+    max_workers = min(2, max(1, len(tickers)))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(_fetch_one, t) for t in tickers]
         for fut in as_completed(futures):
-            sym, payload = fut.result()
+            sym, payload, _ = fut.result()
             out[sym] = payload
 
     return out
 
 
 def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
-    """Wrapper con cache sessione per i record falliti, evitando di bloccare su N/D per 3 ore."""
+    """Wrapper con cache sessione per i record falliti, evitando loop su errori 401/429."""
     tickers = tuple(sorted({str(t).strip().upper() for t in tickers_tuple if str(t).strip()}))
     cached = _fetch_valuation_snapshot_cached(tickers)
     failed_cache = st.session_state.setdefault("_fv_failed_cache", {})
     now = time.time()
     out: dict[str, dict] = {}
+    retry_syms: list[str] = []
+
     for sym in tickers:
         entry = cached.get(sym)
         if entry and entry.get("_ok"):
             out[sym] = entry
             failed_cache.pop(sym, None)
+        elif entry and entry.get("_reason") in ("auth_401_429", "circuit_open_401"):
+            failed_cache[sym] = {"ts": now, "data": entry}
+            out[sym] = entry
         else:
             prev = failed_cache.get(sym)
-            if prev and (now - prev.get("ts", 0.0)) < 120:
+            if prev and (now - prev.get("ts", 0.0)) < 300:
                 out[sym] = prev["data"]
             else:
-                fresh = _fetch_valuation_snapshot_cached((sym,)).get(sym, entry or {})
-                if fresh.get("_ok"):
-                    out[sym] = fresh
-                else:
-                    failed_cache[sym] = {"ts": now, "data": fresh}
-                    out[sym] = fresh
+                retry_syms.append(sym)
+
+    if retry_syms:
+        fresh_map = _fetch_valuation_snapshot_cached(tuple(retry_syms))
+        for sym in retry_syms:
+            fresh = fresh_map.get(sym, cached.get(sym, {}))
+            if fresh.get("_ok"):
+                failed_cache.pop(sym, None)
+            else:
+                failed_cache[sym] = {"ts": now, "data": fresh}
+            out[sym] = fresh
+
     return out
 
 
