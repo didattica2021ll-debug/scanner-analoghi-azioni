@@ -2994,8 +2994,37 @@ def render_sell_portfolio_tab():
         "Sintesi",
     ]
 
+    def _color_signed_sell(val):
+        try:
+            v = float(val)
+            if v > 0:
+                return "color: #4ade80;"
+            if v < 0:
+                return "color: #f87171;"
+        except Exception:
+            pass
+        return ""
+
+    def _color_bias_bridge(val):
+        s = str(val or "")
+        if "Divergenza" in s or "Da verificare" in s:
+            return "color: #f59e0b; font-weight: 600;"
+        if "Rialzista" in s:
+            return "color: #4ade80; font-weight: 600;"
+        if "Ribassista" in s:
+            return "color: #f87171; font-weight: 600;"
+        if "Neutro" in s:
+            return "color: #cbd5e1;"
+        return ""
+
+    styled_sell = (
+        df_sell[cols_sell]
+        .style.map(_color_signed_sell, subset=[med_col, p10_col])
+        .map(_color_bias_bridge, subset=["Bias", "Stato / Ponte"])
+    )
+
     sell_event = st.dataframe(
-        df_sell[cols_sell],
+        styled_sell,
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
