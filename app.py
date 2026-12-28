@@ -2572,7 +2572,24 @@ def render_structure_signal_box(
         supp_color = "#f87171" if (supp_pct is not None and supp_pct < 0) else "#cbd5e1"
         res_color = "#4ade80" if (res_pct is not None and res_pct > 0) else "#cbd5e1"
 
-        s1, s2, s3, s4 = st.columns(4)
+        price_ref = float(sig["prezzo_rif"]) if pd.notna(sig["prezzo_rif"]) else np.nan
+        sma20_val = float(sig["sma20"]) if pd.notna(sig["sma20"]) else np.nan
+        sma50_val = float(sig["sma50"]) if pd.notna(sig["sma50"]) else np.nan
+        sma20_str = f"{sma20_val:.2f}" if np.isfinite(sma20_val) else "N/D"
+        sma50_str = f"{sma50_val:.2f}" if np.isfinite(sma50_val) else "N/D"
+
+        def _sma_delta_txt(sma_v: float, label: str) -> tuple[str, str]:
+            if not (np.isfinite(price_ref) and np.isfinite(sma_v)) or sma_v <= 0:
+                return "N/D", "#94a3b8"
+            diff = ((price_ref / sma_v) - 1.0) * 100.0
+            if diff >= 0:
+                return f"{diff:+.2f}% (sopra {label})", "#4ade80"
+            return f"{diff:+.2f}% (sotto {label})", "#f87171"
+
+        sma20_txt, sma20_color = _sma_delta_txt(sma20_val, "SMA 20")
+        sma50_txt, sma50_color = _sma_delta_txt(sma50_val, "SMA 50")
+
+        s1, s2, s3, s4, s5 = st.columns(5)
         with s1:
             st.markdown(
                 f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
@@ -2603,21 +2620,33 @@ def render_structure_signal_box(
                 f"</div>",
                 unsafe_allow_html=True,
             )
-        s4.metric(
-            "SMA20 / SMA50",
-            f"{sig['sma20']:.2f}" if pd.notna(sig["sma20"]) else "N/D",
-            f"SMA50: {sig['sma50']:.2f}" if pd.notna(sig["sma50"]) else None,
-            delta_color="off",
-        )
+        with s4:
+            st.markdown(
+                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
+                f"border-radius:10px;padding:12px 14px;'>"
+                f"<div style='font-size:0.875rem;color:#94a3b8;'>SMA 20</div>"
+                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{sma20_str}</div>"
+                f"<div style='font-size:0.8rem;color:{sma20_color};'>{html.escape(sma20_txt)}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with s5:
+            st.markdown(
+                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
+                f"border-radius:10px;padding:12px 14px;'>"
+                f"<div style='font-size:0.875rem;color:#94a3b8;'>SMA 50</div>"
+                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{sma50_str}</div>"
+                f"<div style='font-size:0.8rem;color:{sma50_color};'>{html.escape(sma50_txt)}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
         st.caption(sig["motivo"])
 
         if price_df is not None and not price_df.empty and len(price_df) >= 20:
-            df_win = (
-                price_df.sort_values("Data")
-                .drop_duplicates(subset=["Data"])
-                .tail(min(len(price_df), 140))
-                .copy()
-            )
+            df_full = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
+            df_full["SMA20"] = pd.to_numeric(df_full["Close"], errors="coerce").rolling(20).mean()
+            df_full["SMA50"] = pd.to_numeric(df_full["Close"], errors="coerce").rolling(50).mean()
+            df_win = df_full.tail(min(len(df_full), 140)).copy()
 
             base = alt.Chart(df_win).encode(x=alt.X("Data:T", title="Data"))
             l_close = base.mark_line(color="#e2e8f0", strokeWidth=1.8).encode(
@@ -2625,9 +2654,23 @@ def render_structure_signal_box(
                 tooltip=[
                     alt.Tooltip("Data:T", title="Data"),
                     alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
+                    alt.Tooltip("SMA20:Q", title="SMA 20", format=".2f"),
+                    alt.Tooltip("SMA50:Q", title="SMA 50", format=".2f"),
                 ],
             )
             layers = [l_close]
+            if df_win["SMA20"].notna().any():
+                layers.append(
+                    base.mark_line(color="#38bdf8", strokeWidth=1.3, strokeDash=[3, 2]).encode(
+                        y="SMA20:Q"
+                    )
+                )
+            if df_win["SMA50"].notna().any():
+                layers.append(
+                    base.mark_line(color="#f59e0b", strokeWidth=1.3).encode(
+                        y="SMA50:Q"
+                    )
+                )
             if pd.notna(sig["supporto"]):
                 layers.append(
                     alt.Chart(pd.DataFrame({"y": [float(sig["supporto"])]}))
@@ -2642,8 +2685,8 @@ def render_structure_signal_box(
                 )
             st.altair_chart(
                 alt.layer(*layers).properties(
-                    height=200,
-                    title=f"{selected_ticker} — Prezzo, Supporto (rosso) e Resistenza (verde)",
+                    height=210,
+                    title=f"{selected_ticker} — Prezzo, SMA 20 (azzurro), SMA 50 (ambra), Supporto (rosso) e Resistenza (verde)",
                 ),
                 width="stretch",
             )
