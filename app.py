@@ -104,6 +104,41 @@ CAC40_BASE: dict[str, str] = {
     "WLN.PA": "Worldline",
 }
 
+
+FTSE_MID_CAP_BASE: dict[str, str] = {
+    "ACE.MI": "Acea",
+    "ANIM.MI": "Anima Holding",
+    "ASC.MI": "Ascopiave",
+    "BRE.MI": "Brembo",
+    "CE.MI": "Credem",
+    "CEM.MI": "Cementir Holding",
+    "DAN.MI": "Danieli & C.",
+    "DLG.MI": "De' Longhi",
+    "ENAV.MI": "ENAV",
+    "ERG.MI": "ERG",
+    "FCT.MI": "Fincantieri",
+    "IF.MI": "Banca Ifis",
+    "IGD.MI": "IGD SIIQ",
+    "IRE.MI": "Iren",
+    "ITM.MI": "Italmobiliare",
+    "JUVE.MI": "Juventus FC",
+    "MAIRE.MI": "Maire",
+    "MARR.MI": "MARR",
+    "MFEA.MI": "MFE-MediaForEurope A",
+    "MFEB.MI": "MFE-MediaForEurope B",
+    "OVS.MI": "OVS",
+    "PHN.MI": "Pharmanutra",
+    "PIA.MI": "Piaggio",
+    "RAY.MI": "Rai Way",
+    "SAL.MI": "Salcef Group",
+    "SES.MI": "Sesa",
+    "SL.MI": "Sanlorenzo",
+    "SOL.MI": "SOL",
+    "SFER.MI": "Salvatore Ferragamo",
+    "TIP.MI": "Tamburi Investment Partners",
+    "WBD.MI": "Webuild",
+}
+
 PRICE_RANGE_MAP = {
     "6 mesi": "6mo",
     "1 anno": "1y",
@@ -449,6 +484,44 @@ def get_cac40_tickers() -> list[str]:
     mapping = get_cac40_names_and_tickers()
     return sorted(list(mapping.keys())) if mapping else sorted(list(CAC40_BASE.keys()))
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_ftse_mid_cap_names_and_tickers() -> dict[str, str]:
+    """Recupera ticker e nome dei componenti FTSE Italia Mid Cap da Wikipedia, con fallback locale."""
+    try:
+        url = "https://en.wikipedia.org/wiki/FTSE_Italia_Mid_Cap"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        tables = pd.read_html(io.StringIO(resp.text))
+        for tbl in tables:
+            cols = [str(c).strip() for c in tbl.columns]
+            col_ticker = next((c for c in cols if "Ticker" in c or "Symbol" in c or "Code" in c), None)
+            col_name = next((c for c in cols if "Company" in c or "Name" in c or "Societ" in c), None)
+            if col_ticker:
+                mapping: dict[str, str] = {}
+                for _, row in tbl.iterrows():
+                    raw_sym = str(row.get(col_ticker, "")).strip().upper()
+                    if not raw_sym or raw_sym == "NAN":
+                        continue
+                    sym = raw_sym if "." in raw_sym else f"{raw_sym}.MI"
+                    comp = str(row.get(col_name, "")).strip() if col_name else sym
+                    mapping[sym] = comp if comp and comp != "NAN" else sym
+                if len(mapping) >= 15:
+                    return mapping
+    except Exception:
+        pass
+    return dict(FTSE_MID_CAP_BASE)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def get_ftse_mid_cap_tickers() -> list[str]:
+    """Restituisce l'elenco dei ticker del FTSE Italia Mid Cap."""
+    mapping = get_ftse_mid_cap_names_and_tickers()
+    return sorted(list(mapping.keys())) if mapping else sorted(list(FTSE_MID_CAP_BASE.keys()))
+
+
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
@@ -456,6 +529,8 @@ def resolve_company_names(tickers_tuple: tuple[str, ...]) -> dict[str, str]:
     known_names: dict[str, str] = {}
     known_names.update(TUTTI_NOMI_NOTI)
     known_names.update(CAC40_BASE)
+    known_names.update(FTSE_MID_CAP_BASE)
+    known_names.update(get_ftse_mid_cap_names_and_tickers())
     known_names.update(get_cac40_names_and_tickers())
     known_names.update(get_sp500_names_and_tickers())
 
@@ -484,13 +559,18 @@ def resolve_markets(tickers_tuple: tuple[str, ...], default_category: str) -> di
     """Associa a ciascun ticker il mercato/paniere di riferimento in modo discreto."""
     sp500 = set(get_sp500_names_and_tickers().keys())
     cac40 = set(get_cac40_names_and_tickers().keys()) | set(CAC40_BASE.keys())
+    ftse_mid = set(get_ftse_mid_cap_names_and_tickers().keys()) | set(FTSE_MID_CAP_BASE.keys())
 
     market_map: dict[str, str] = {}
     for t in tickers_tuple:
         tu = t.upper().strip()
         if tu in ETF_PRINCIPALI:
             market_map[t] = "ETF"
-        elif tu.endswith(".MI") or tu in NOMI_FTSE_MIB:
+        elif tu in NOMI_FTSE_MIB:
+            market_map[t] = "FTSE MIB"
+        elif tu in ftse_mid:
+            market_map[t] = "FTSE Mid Cap"
+        elif tu.endswith(".MI"):
             market_map[t] = "FTSE MIB"
         elif tu.endswith(".PA") or tu in cac40:
             market_map[t] = "CAC 40"
@@ -1759,6 +1839,7 @@ def render_asset_tab(
 
     OPZIONI_MERCATI = [
         "FTSE MIB Completo (40 titoli .MI)",
+        "FTSE Italia Mid Cap (.MI)",
         "CAC 40 Completo (40 titoli .PA)",
         "S&P 500 Completo (500 titoli USA)",
         "Personalizzata / Carica File",
@@ -1850,6 +1931,8 @@ def render_asset_tab(
             for m in mercati_selezionati:
                 if m == "FTSE MIB Completo (40 titoli .MI)":
                     lista = FTSE_MIB_TICKERS
+                elif m == "FTSE Italia Mid Cap (.MI)":
+                    lista = get_ftse_mid_cap_tickers()
                 elif m == "CAC 40 Completo (40 titoli .PA)":
                     lista = get_cac40_tickers()
                 elif m == "S&P 500 Completo (500 titoli USA)":
