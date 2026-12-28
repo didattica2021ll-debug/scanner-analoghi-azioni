@@ -2277,6 +2277,35 @@ def render_asset_tab(
         st.info("Imposta i parametri qui sopra e clicca su **Avvia analisi**.")
 
 
+def resolve_bridge_state(bias: str, structure: str, data_ok: bool = True) -> tuple[str, str]:
+    """Riconcilia Bias (tabella portafoglio) e Struttura tecnica (dettaglio) in uno stato ponte esplicito."""
+    if not data_ok:
+        return ("Da verificare", "warn")
+    if bias == "Ribassista" and structure == "Breakdown":
+        return ("Ribassista", "aligned_down")
+    if bias == "Rialzista" and structure == "Rialzista":
+        return ("Rialzista", "aligned_up")
+    if bias == "Neutro" and structure == "Neutro":
+        return ("Neutro", "aligned_flat")
+    if bias == "Ribassista" and structure in {"Neutro", "Rialzista"}:
+        return ("Divergenza ribassista", "div_down")
+    if bias == "Rialzista" and structure in {"Neutro", "Ribassista"}:
+        return ("Divergenza rialzista", "div_up")
+    return ("Divergenza", "div_mixed")
+
+
+def _level_delta_from_price(price: float, level: float, kind: str) -> tuple[float | None, str]:
+    """Calcola la distanza percentuale firmata rispetto al prezzo corrente (< 0 sotto, > 0 sopra)."""
+    if not (np.isfinite(price) and np.isfinite(level)) or price <= 0 or level <= 0:
+        return None, "N/D"
+    delta_pct = ((level - price) / price) * 100.0
+    role = "supporto" if kind == "support" else "resistenza"
+    if abs(delta_pct) < 0.05:
+        return 0.0, f"0.00% (sul {role})"
+    pos = "sotto prezzo" if delta_pct < 0 else "sopra prezzo"
+    return delta_pct, f"{delta_pct:+.2f}% ({role} {pos})"
+
+
 def compute_price_structure_signal(
     price_df: pd.DataFrame,
     detail_row: pd.Series | None = None,
@@ -2436,6 +2465,30 @@ def render_structure_signal_box(
             unsafe_allow_html=True,
         )
 
+        bias_row = str(detail_row.get("Bias", _bias_label(detail_row)))
+        data_ok = (
+            pd.notna(sig["prezzo_rif"])
+            and pd.notna(sig["supporto"])
+            and pd.notna(sig["resistenza"])
+        )
+        bridge_label, bridge_kind = resolve_bridge_state(
+            bias=bias_row,
+            structure=stato,
+            data_ok=data_ok,
+        )
+        bridge_color = (
+            "#f59e0b"
+            if bridge_kind in {"div_down", "div_up", "div_mixed", "warn"}
+            else ("#ef4444" if bridge_kind == "aligned_down" else ("#22c55e" if bridge_kind == "aligned_up" else "#cbd5e1"))
+        )
+
+        supp_pct, supp_txt = _level_delta_from_price(sig["prezzo_rif"], sig["supporto"], "support")
+        res_pct, res_txt = _level_delta_from_price(sig["prezzo_rif"], sig["resistenza"], "resistance")
+        supp_val_str = f"{sig['supporto']:.2f}" if pd.notna(sig["supporto"]) else "N/D"
+        res_val_str = f"{sig['resistenza']:.2f}" if pd.notna(sig["resistenza"]) else "N/D"
+        supp_color = "#f87171" if (supp_pct is not None and supp_pct < 0) else "#cbd5e1"
+        res_color = "#4ade80" if (res_pct is not None and res_pct > 0) else "#cbd5e1"
+
         s1, s2, s3, s4 = st.columns(4)
         with s1:
             st.markdown(
@@ -2443,22 +2496,30 @@ def render_structure_signal_box(
                 f"border-radius:10px;padding:12px 14px;'>"
                 f"<div style='font-size:0.875rem;color:#94a3b8;'>Stato struttura</div>"
                 f"<div style='font-size:1.5rem;margin:4px 0;'>{badge_html}</div>"
-                f"<div style='font-size:0.8rem;color:#cbd5e1;'>Conf. {sig['confidenza']}</div>"
+                f"<div style='font-size:0.8rem;color:{bridge_color};'>Ponte: <strong>{html.escape(bridge_label)}</strong> · Conf. {sig['confidenza']}</div>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
-        s2.metric(
-            "Supporto 60gg",
-            f"{sig['supporto']:.2f}" if pd.notna(sig["supporto"]) else "N/D",
-            f"{sig['dist_supp_pct']:+.2f}% vs prezzo" if pd.notna(sig["dist_supp_pct"]) else None,
-            delta_color="off",
-        )
-        s3.metric(
-            "Resistenza 60gg",
-            f"{sig['resistenza']:.2f}" if pd.notna(sig["resistenza"]) else "N/D",
-            f"{sig['dist_res_pct']:+.2f}% vs prezzo" if pd.notna(sig["dist_res_pct"]) else None,
-            delta_color="off",
-        )
+        with s2:
+            st.markdown(
+                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
+                f"border-radius:10px;padding:12px 14px;'>"
+                f"<div style='font-size:0.875rem;color:#94a3b8;'>Supporto 60gg</div>"
+                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{supp_val_str}</div>"
+                f"<div style='font-size:0.8rem;color:{supp_color};'>{html.escape(supp_txt)}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with s3:
+            st.markdown(
+                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
+                f"border-radius:10px;padding:12px 14px;'>"
+                f"<div style='font-size:0.875rem;color:#94a3b8;'>Resistenza 60gg</div>"
+                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{res_val_str}</div>"
+                f"<div style='font-size:0.8rem;color:{res_color};'>{html.escape(res_txt)}</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
         s4.metric(
             "SMA20 / SMA50",
             f"{sig['sma20']:.2f}" if pd.notna(sig["sma20"]) else "N/D",
@@ -2758,6 +2819,19 @@ def render_sell_portfolio_tab():
     df_sell["Sintesi"] = [sintesi_badge_map.get(str(s), str(s)) for s in df_sell["Sintesi"]]
     df_sell["Valutazione"] = [val_badge_map.get(str(v), str(v)) for v in df_sell["Valutazione"]]
     df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
+    bridge_vals = []
+    for _, r in df_sell.iterrows():
+        t_sym = str(r["Ticker"])
+        p_df = fetch_price_history(t_sym, "6mo")
+        sig_r = compute_price_structure_signal(p_df, detail_row=r)
+        data_ok_r = (
+            pd.notna(sig_r["prezzo_rif"])
+            and pd.notna(sig_r["supporto"])
+            and pd.notna(sig_r["resistenza"])
+        )
+        b_lbl, _ = resolve_bridge_state(r["Bias"], sig_r["stato"], data_ok=data_ok_r)
+        bridge_vals.append(b_lbl)
+    df_sell["Stato / Ponte"] = bridge_vals
     df_sell = (
         df_sell.sort_values(
             by=["_alert_rank", p10_col, med_col],
@@ -2775,6 +2849,8 @@ def render_sell_portfolio_tab():
             "*Sopravvalutata* (≥ +15%)\n"
             "- **Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · "
             "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\n"
+            "- **Stato / Ponte**: riconcilia *Bias* (tabella) e *Struttura tecnica* (dettaglio); "
+            "segnala *Divergenza ribassista/rialzista* quando i due livelli non coincidono\n"
             "- **Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
             "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)"
         )
@@ -2784,6 +2860,7 @@ def render_sell_portfolio_tab():
         "Azienda",
         "Alert Uscita",
         "Bias",
+        "Stato / Ponte",
         "Prezzo",
         med_col,
         p10_col,
@@ -2796,6 +2873,7 @@ def render_sell_portfolio_tab():
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
+            "Stato / Ponte": st.column_config.TextColumn("Stato / Ponte"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
             p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
