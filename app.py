@@ -2654,23 +2654,9 @@ def render_structure_signal_box(
                 tooltip=[
                     alt.Tooltip("Data:T", title="Data"),
                     alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
-                    alt.Tooltip("SMA20:Q", title="SMA 20", format=".2f"),
-                    alt.Tooltip("SMA50:Q", title="SMA 50", format=".2f"),
                 ],
             )
             layers = [l_close]
-            if df_win["SMA20"].notna().any():
-                layers.append(
-                    base.mark_line(color="#38bdf8", strokeWidth=1.3, strokeDash=[3, 2]).encode(
-                        y="SMA20:Q"
-                    )
-                )
-            if df_win["SMA50"].notna().any():
-                layers.append(
-                    base.mark_line(color="#f59e0b", strokeWidth=1.3).encode(
-                        y="SMA50:Q"
-                    )
-                )
             if pd.notna(sig["supporto"]):
                 layers.append(
                     alt.Chart(pd.DataFrame({"y": [float(sig["supporto"])]}))
@@ -2686,7 +2672,7 @@ def render_structure_signal_box(
             st.altair_chart(
                 alt.layer(*layers).properties(
                     height=210,
-                    title=f"{selected_ticker} — Prezzo, SMA 20 (azzurro), SMA 50 (ambra), Supporto (rosso) e Resistenza (verde)",
+                    title=f"{selected_ticker} — Prezzo, Supporto (rosso) e Resistenza (verde)",
                 ),
                 width="stretch",
             )
