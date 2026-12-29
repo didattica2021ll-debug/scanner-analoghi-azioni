@@ -1486,6 +1486,83 @@ def render_valuation_box(
         )
 
 
+def build_daily_returns_20d_df(price_df: pd.DataFrame, days: int = 20) -> pd.DataFrame:
+    """Calcola i rendimenti giornalieri (%) delle ultime `days` sedute a partire dalla serie Close."""
+    if price_df is None or price_df.empty or "Close" not in price_df.columns:
+        return pd.DataFrame()
+    df = price_df.sort_values("Data").drop_duplicates(subset=["Data"]).copy()
+    df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
+    df = df.dropna(subset=["Close"]).reset_index(drop=True)
+    if len(df) < 2:
+        return pd.DataFrame()
+    df["Rend_pct"] = df["Close"].pct_change() * 100.0
+    sub = df.dropna(subset=["Rend_pct"]).tail(days).copy()
+    if sub.empty:
+        return pd.DataFrame()
+    sub["Data_str"] = pd.to_datetime(sub["Data"]).dt.strftime("%Y-%m-%d")
+    sub["Rend_pct"] = sub["Rend_pct"].round(2)
+    return sub[["Data", "Data_str", "Close", "Rend_pct"]]
+
+
+def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
+    """Mostra un expander chiuso di default con istogramma dei rendimenti giornalieri a 20 sedute."""
+    with st.expander("Rendimenti giornalieri (ultime 20 sedute)", expanded=False):
+        hist_df = fetch_price_history(selected_ticker, "6mo")
+        ret_df = build_daily_returns_20d_df(hist_df, days=20)
+        if ret_df.empty:
+            st.info("Storico insufficiente per calcolare i rendimenti giornalieri a 20 sedute.")
+            return
+
+        vals = ret_df["Rend_pct"]
+        pos_days = int((vals > 0).sum())
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Ultimo giorno", f"{float(vals.iloc[-1]):+.2f}%")
+        m2.metric("Media 20gg", f"{float(vals.mean()):+.2f}%")
+        m3.metric("Giorni positivi", f"{pos_days}/{len(vals)}")
+        m4.metric("Range min / max", f"{float(vals.min()):+.2f}% / {float(vals.max()):+.2f}%")
+
+        max_abs = max(1.0, float(vals.abs().max()) * 1.15)
+        bars = (
+            alt.Chart(ret_df)
+            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+            .encode(
+                x=alt.X(
+                    "Data_str:N",
+                    sort=None,
+                    title="Data seduta",
+                    axis=alt.Axis(labelAngle=-35),
+                ),
+                y=alt.Y(
+                    "Rend_pct:Q",
+                    title="Rendimento giornaliero (%)",
+                    scale=alt.Scale(domain=[-max_abs, max_abs]),
+                ),
+                color=alt.condition(
+                    alt.datum.Rend_pct >= 0,
+                    alt.value("#16a34a"),
+                    alt.value("#dc2626"),
+                ),
+                tooltip=[
+                    alt.Tooltip("Data_str:N", title="Data"),
+                    alt.Tooltip("Close:Q", title="Chiusura", format=".2f"),
+                    alt.Tooltip("Rend_pct:Q", title="Rend. (%)", format="+.2f"),
+                ],
+            )
+        )
+        zero_line = (
+            alt.Chart(pd.DataFrame({"y": [0.0]}))
+            .mark_rule(strokeDash=[4, 4], color="#9ca3af")
+            .encode(y="y:Q")
+        )
+        st.altair_chart(
+            (bars + zero_line).properties(
+                height=240,
+                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute",
+            ),
+            width="stretch",
+        )
+
+
 def render_price_and_analogs_detail(
     section_key: str,
     selected_ticker: str,
@@ -1592,6 +1669,11 @@ def render_price_and_analogs_detail(
         detail_row=detail_row,
         context_df=context_df,
         include_sp500_benchmark=include_sp500_benchmark,
+    )
+
+    render_daily_returns_20d_expander(
+        section_key=section_key,
+        selected_ticker=selected_ticker,
     )
 
     if show_portfolio_checkbox:
