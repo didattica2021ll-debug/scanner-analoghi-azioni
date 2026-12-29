@@ -1601,37 +1601,18 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
             .mark_rule(strokeDash=[4, 4], color="#9ca3af")
             .encode(y=alt.Y("y:Q", scale=y_scale))
         )
-        mean_df = pd.DataFrame(
-            {
-                "y": [mean_20d],
-                "x_lbl": [last_mmdd],
-                "txt": [f"media {mean_20d:+.2f}%"],
-            }
-        )
         mean_line = (
-            alt.Chart(mean_df)
+            alt.Chart(pd.DataFrame({"y": [mean_20d]}))
             .mark_rule(strokeDash=[2, 3], strokeWidth=1.5, color="#60a5fa")
             .encode(y=alt.Y("y:Q", scale=y_scale))
         )
-        mean_label = (
-            alt.Chart(mean_df)
-            .mark_text(
-                align="right",
-                dx=-4,
-                dy=-8 if mean_20d >= 0 else 12,
-                color="#93c5fd",
-                fontSize=11,
-                fontWeight="bold",
-            )
-            .encode(x=alt.X("x_lbl:N", sort=None), y=alt.Y("y:Q", scale=y_scale), text="txt:N")
-        )
 
         chart_20d = (
-            alt.layer(bars, zero_line, mean_line, mean_label)
+            alt.layer(bars, zero_line, mean_line)
             .resolve_scale(y="shared")
             .properties(
                 height=360,
-                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute",
+                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute (media {mean_20d:+.2f}%)",
             )
         )
         st.altair_chart(chart_20d, width="stretch")
