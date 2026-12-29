@@ -1756,118 +1756,119 @@ def render_price_and_analogs_detail(
         with p_col2:
             st.caption(f"In portafoglio (Sell): {len(get_sell_watchlist())} titoli")
 
-    c1, c2 = st.columns([2, 1])
+    with st.expander("Analoghi storici", expanded=False):
+        c1, c2 = st.columns([2, 1])
 
-    with c1:
-        if (
-            isinstance(analog_df, pd.DataFrame)
-            and not analog_df.empty
-            and {"Data", ret_col}.issubset(analog_df.columns)
-        ):
-            plot_df = analog_df.copy()
-            plot_df["Data_str"] = plot_df["Data"].astype(str)
-            rend_clean = (
-                plot_df[ret_col]
-                .astype(str)
-                .str.replace("%", "", regex=False)
-                .str.replace(",", ".", regex=False)
-                .str.strip()
-            )
-            plot_df["Rend_num"] = pd.to_numeric(rend_clean, errors="coerce")
-            plot_df = plot_df.dropna(subset=["Rend_num"])
-
-            plot_df["Esito"] = plot_df["Rend_num"].apply(
-                lambda x: f"Target (>= +{target_ret_pct:.1f}%)"
-                if x >= target_ret_pct
-                else ("Positivo (0%..target)" if x >= 0 else "Negativo (< 0%)")
-            )
-
-            y_min = min(-5.0, float(plot_df["Rend_num"].min()) * 1.1)
-            y_max = max(target_ret_pct + 2.0, float(plot_df["Rend_num"].max()) * 1.1)
-
-            bars = (
-                alt.Chart(plot_df)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-                .encode(
-                    x=alt.X(
-                        "Data_str:N",
-                        sort=None,
-                        title="Data episodio storico",
-                        axis=alt.Axis(labelAngle=-35),
-                    ),
-                    y=alt.Y(
-                        "Rend_num:Q",
-                        title=f"Rendimento a {horizon_days} sedute (%)",
-                        scale=alt.Scale(domain=[y_min, y_max]),
-                    ),
-                    color=alt.Color(
-                        "Esito:N",
-                        title="Fascia rendimento",
-                        scale=alt.Scale(
-                            domain=[
-                                f"Target (>= +{target_ret_pct:.1f}%)",
-                                "Positivo (0%..target)",
-                                "Negativo (< 0%)",
-                            ],
-                            range=["#16a34a", "#3b82f6", "#dc2626"],
-                        ),
-                    ),
-                    tooltip=[
-                        alt.Tooltip("Data_str:N", title="Data"),
-                        alt.Tooltip("Rend_num:Q", title=ret_col, format="+.2f"),
-                        alt.Tooltip("Esito:N", title="Fascia"),
-                    ],
-                )
-            )
-
-            zero_line = (
-                alt.Chart(pd.DataFrame({"y": [0.0]}))
-                .mark_rule(strokeDash=[4, 4], color="#9ca3af")
-                .encode(y="y:Q")
-            )
-            target_line = (
-                alt.Chart(pd.DataFrame({"y": [target_ret_pct]}))
-                .mark_rule(strokeDash=[2, 2], color="#22c55e")
-                .encode(y="y:Q")
-            )
-
-            chart = (bars + zero_line + target_line).properties(
-                height=340,
-                title=f"{selected_ticker} — Rendimenti a {horizon_days} sedute nei {len(plot_df)} analoghi",
-            )
-            st.altair_chart(chart, width="stretch")
-        else:
-            st.info("Nessun dettaglio analoghi disponibile per questo strumento.")
-
-    with c2:
-        if isinstance(analog_df, pd.DataFrame) and not analog_df.empty:
-            table_analog = analog_df.copy()
-            if ret_col in table_analog.columns:
-                sort_num = pd.to_numeric(
-                    table_analog[ret_col]
+        with c1:
+            if (
+                isinstance(analog_df, pd.DataFrame)
+                and not analog_df.empty
+                and {"Data", ret_col}.issubset(analog_df.columns)
+            ):
+                plot_df = analog_df.copy()
+                plot_df["Data_str"] = plot_df["Data"].astype(str)
+                rend_clean = (
+                    plot_df[ret_col]
                     .astype(str)
                     .str.replace("%", "", regex=False)
                     .str.replace(",", ".", regex=False)
-                    .str.strip(),
-                    errors="coerce",
+                    .str.strip()
                 )
-                table_analog = (
-                    table_analog.assign(_sort_ret=sort_num)
-                    .sort_values("_sort_ret", ascending=False, na_position="last")
-                    .drop(columns=["_sort_ret"])
+                plot_df["Rend_num"] = pd.to_numeric(rend_clean, errors="coerce")
+                plot_df = plot_df.dropna(subset=["Rend_num"])
+
+                plot_df["Esito"] = plot_df["Rend_num"].apply(
+                    lambda x: f"Target (>= +{target_ret_pct:.1f}%)"
+                    if x >= target_ret_pct
+                    else ("Positivo (0%..target)" if x >= 0 else "Negativo (< 0%)")
                 )
-            analog_col_cfg = {}
-            if ret_col in table_analog.columns:
-                analog_col_cfg[ret_col] = st.column_config.NumberColumn(
-                    ret_col, format="%+.2f%%"
+
+                y_min = min(-5.0, float(plot_df["Rend_num"].min()) * 1.1)
+                y_max = max(target_ret_pct + 2.0, float(plot_df["Rend_num"].max()) * 1.1)
+
+                bars = (
+                    alt.Chart(plot_df)
+                    .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                    .encode(
+                        x=alt.X(
+                            "Data_str:N",
+                            sort=None,
+                            title="Data episodio storico",
+                            axis=alt.Axis(labelAngle=-35),
+                        ),
+                        y=alt.Y(
+                            "Rend_num:Q",
+                            title=f"Rendimento a {horizon_days} sedute (%)",
+                            scale=alt.Scale(domain=[y_min, y_max]),
+                        ),
+                        color=alt.Color(
+                            "Esito:N",
+                            title="Fascia rendimento",
+                            scale=alt.Scale(
+                                domain=[
+                                    f"Target (>= +{target_ret_pct:.1f}%)",
+                                    "Positivo (0%..target)",
+                                    "Negativo (< 0%)",
+                                ],
+                                range=["#16a34a", "#3b82f6", "#dc2626"],
+                            ),
+                        ),
+                        tooltip=[
+                            alt.Tooltip("Data_str:N", title="Data"),
+                            alt.Tooltip("Rend_num:Q", title=ret_col, format="+.2f"),
+                            alt.Tooltip("Esito:N", title="Fascia"),
+                        ],
+                    )
                 )
-            st.dataframe(
-                table_analog,
-                column_config=analog_col_cfg,
-                width="stretch",
-                hide_index=True,
-                height=340,
-            )
+
+                zero_line = (
+                    alt.Chart(pd.DataFrame({"y": [0.0]}))
+                    .mark_rule(strokeDash=[4, 4], color="#9ca3af")
+                    .encode(y="y:Q")
+                )
+                target_line = (
+                    alt.Chart(pd.DataFrame({"y": [target_ret_pct]}))
+                    .mark_rule(strokeDash=[2, 2], color="#22c55e")
+                    .encode(y="y:Q")
+                )
+
+                chart = (bars + zero_line + target_line).properties(
+                    height=340,
+                    title=f"{selected_ticker} — Finestra analoghi {horizon_days}gg (top {len(plot_df)} episodi)",
+                )
+                st.altair_chart(chart, width="stretch")
+            else:
+                st.info("Nessun dettaglio analoghi disponibile per questo strumento.")
+
+        with c2:
+            if isinstance(analog_df, pd.DataFrame) and not analog_df.empty:
+                table_analog = analog_df.copy()
+                if ret_col in table_analog.columns:
+                    sort_num = pd.to_numeric(
+                        table_analog[ret_col]
+                        .astype(str)
+                        .str.replace("%", "", regex=False)
+                        .str.replace(",", ".", regex=False)
+                        .str.strip(),
+                        errors="coerce",
+                    )
+                    table_analog = (
+                        table_analog.assign(_sort_ret=sort_num)
+                        .sort_values("_sort_ret", ascending=False, na_position="last")
+                        .drop(columns=["_sort_ret"])
+                    )
+                analog_col_cfg = {}
+                if ret_col in table_analog.columns:
+                    analog_col_cfg[ret_col] = st.column_config.NumberColumn(
+                        ret_col, format="%+.2f%%"
+                    )
+                st.dataframe(
+                    table_analog,
+                    column_config=analog_col_cfg,
+                    width="stretch",
+                    hide_index=True,
+                    height=340,
+                )
 
     with st.expander("Stagionalità storica (±15 sedute intorno alla data odierna)", expanded=True):
         seasonal_df = fetch_seasonal_history(selected_ticker, period="10y")
