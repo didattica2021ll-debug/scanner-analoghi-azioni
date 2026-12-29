@@ -1544,7 +1544,14 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
             sort=None,
             title="Data seduta (MM-DD)",
             scale=alt.Scale(paddingInner=0.32, paddingOuter=0.15),
-            axis=alt.Axis(labelAngle=-35, labelOverlap=False, labelLimit=0, grid=False),
+            axis=alt.Axis(
+                labelAngle=-90,
+                labelAlign="right",
+                labelBaseline="middle",
+                labelOverlap=False,
+                labelLimit=0,
+                grid=False,
+            ),
         )
         y_enc = alt.Y(
             "Rend_pct:Q",
@@ -1572,32 +1579,6 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
             )
         )
 
-        df_lbl = ret_df[ret_df["Rend_pct"].abs() >= 1.0].copy()
-        labels_pos = (
-            alt.Chart(df_lbl[df_lbl["Rend_pct"] >= 0])
-            .mark_text(
-                align="center",
-                baseline="bottom",
-                dy=-4,
-                fontSize=9.5,
-                fontWeight="bold",
-                color="#86efac",
-            )
-            .encode(x=x_enc, y=y_enc, text="Rend_lbl:N")
-        )
-        labels_neg = (
-            alt.Chart(df_lbl[df_lbl["Rend_pct"] < 0])
-            .mark_text(
-                align="center",
-                baseline="top",
-                dy=6,
-                fontSize=9.5,
-                fontWeight="bold",
-                color="#fca5a5",
-            )
-            .encode(x=x_enc, y=y_enc, text="Rend_lbl:N")
-        )
-
         zero_line = (
             alt.Chart(pd.DataFrame({"y": [0.0]}))
             .mark_rule(strokeDash=[4, 4], color="#9ca3af")
@@ -1610,7 +1591,7 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         )
 
         chart_20d = (
-            alt.layer(bars, labels_pos, labels_neg, zero_line, mean_line)
+            alt.layer(bars, zero_line, mean_line)
             .resolve_scale(y="shared")
             .properties(
                 height=360,
@@ -1619,7 +1600,7 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         )
         st.altair_chart(chart_20d, width="stretch")
         st.caption(
-            "Etichette su |rendimento| ≥ 1.0% · Linea blu tratteggiata: media 20gg · Data completa nel tooltip."
+            "Linea blu tratteggiata: media 20gg · Data completa nel tooltip."
         )
 
 
