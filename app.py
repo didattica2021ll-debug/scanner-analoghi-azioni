@@ -48,11 +48,25 @@ st.markdown(
     .stButton > button {
         margin-top: 0.15rem;
     }
-    [data-testid="stMetric"] {
+    [data-testid="stMetric"],
+    .struct-card {
         background: rgba(30, 41, 59, 0.45);
         border: 1px solid rgba(148, 163, 184, 0.18);
         border-radius: 10px;
         padding: 12px 14px;
+    }
+    .struct-card-label {
+        font-size: 0.875rem;
+        color: #94a3b8;
+    }
+    .struct-card-value {
+        font-size: 1.5rem;
+        margin: 4px 0;
+        color: #f8fafc;
+    }
+    .struct-card-sub {
+        font-size: 0.8rem;
+        margin-top: 2px;
     }
     @media (max-width: 640px) {
         [data-testid="stMetric"] {
@@ -1539,13 +1553,19 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         max_abs = max(1.0, float(vals.abs().max()) * 1.25)
         y_scale = alt.Scale(domain=[-max_abs, max_abs], nice=True)
 
+        first_mmdd = str(ret_df["Data_mmdd"].iloc[0])
+        last_mmdd = str(ret_df["Data_mmdd"].iloc[-1])
+        edge_labels = [first_mmdd] if first_mmdd == last_mmdd else [first_mmdd, last_mmdd]
+
         x_enc = alt.X(
             "Data_mmdd:N",
             sort=None,
-            title="Sedute (ultime 20)",
+            title=f"Sedute ({first_mmdd} — {last_mmdd})",
             scale=alt.Scale(paddingInner=0.32, paddingOuter=0.15),
             axis=alt.Axis(
-                labels=False,
+                values=edge_labels,
+                labelAngle=0,
+                labelColor="#94a3b8",
                 ticks=False,
                 grid=False,
             ),
@@ -1559,7 +1579,7 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
 
         bars = (
             alt.Chart(ret_df)
-            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, opacity=0.92)
             .encode(
                 x=x_enc,
                 y=y_enc,
@@ -1581,22 +1601,42 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
             .mark_rule(strokeDash=[4, 4], color="#9ca3af")
             .encode(y=alt.Y("y:Q", scale=y_scale))
         )
+        mean_df = pd.DataFrame(
+            {
+                "y": [mean_20d],
+                "x_lbl": [last_mmdd],
+                "txt": [f"media {mean_20d:+.2f}%"],
+            }
+        )
         mean_line = (
-            alt.Chart(pd.DataFrame({"y": [mean_20d]}))
-            .mark_rule(strokeDash=[2, 3], strokeWidth=1.4, color="#60a5fa")
+            alt.Chart(mean_df)
+            .mark_rule(strokeDash=[2, 3], strokeWidth=1.5, color="#60a5fa")
             .encode(y=alt.Y("y:Q", scale=y_scale))
+        )
+        mean_label = (
+            alt.Chart(mean_df)
+            .mark_text(
+                align="right",
+                dx=-4,
+                dy=-8 if mean_20d >= 0 else 12,
+                color="#93c5fd",
+                fontSize=11,
+                fontWeight="bold",
+            )
+            .encode(x=alt.X("x_lbl:N", sort=None), y=alt.Y("y:Q", scale=y_scale), text="txt:N")
         )
 
         chart_20d = (
-            alt.layer(bars, zero_line, mean_line)
+            alt.layer(bars, zero_line, mean_line, mean_label)
             .resolve_scale(y="shared")
             .properties(
                 height=360,
-                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute (media {mean_20d:+.2f}%)",
+                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute",
             )
         )
         st.altair_chart(chart_20d, width="stretch")
         st.caption(
+            f"Finestra {ret_df['Data_str'].iloc[0]} → {ret_df['Data_str'].iloc[-1]} · "
             "Linea blu tratteggiata: media 20gg · Data completa nel tooltip."
         )
 
@@ -2360,21 +2400,9 @@ def render_asset_tab(
         }
 
         df_view = df_filtered[cols_display].copy()
-        df_view["Sintesi"] = df_view["Sintesi"].map({
-            "Favorevole": "🟢 Favorevole",
-            "Da valutare": "🟡 Da valutare",
-            "Cautela": "🔴 Cautela",
-        }).fillna(df_view["Sintesi"])
-        df_view["Profilo Rischio"] = df_view["Profilo Rischio"].map({
-            "Basso": "🟢 Basso",
-            "Medio": "🟡 Medio",
-            "Alto": "🔴 Alto",
-        }).fillna(df_view["Profilo Rischio"])
-        df_view["Qualità Match"] = df_view["Qualità Match"].map({
-            "Alta": "🟢 Alta",
-            "Media": "🟡 Media",
-            "Bassa": "🔴 Bassa",
-        }).fillna(df_view["Qualità Match"])
+        df_view["Sintesi"] = df_view["Sintesi"].map(SINTESI_BADGE_MAP).fillna(df_view["Sintesi"])
+        df_view["Profilo Rischio"] = df_view["Profilo Rischio"].map(RISK_BADGE_MAP).fillna(df_view["Profilo Rischio"])
+        df_view["Qualità Match"] = df_view["Qualità Match"].map(RISK_BADGE_MAP).fillna(df_view["Qualità Match"])
 
         def _color_signed(val):
             try:
@@ -2710,56 +2738,53 @@ def render_structure_signal_box(
         sma50_txt, sma50_color = _sma_delta_txt(sma50_val, "SMA 50")
 
         s1, s2, s3, s4, s5 = st.columns(5)
-        with s1:
-            st.markdown(
-                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
-                f"border-radius:10px;padding:12px 14px;'>"
-                f"<div style='font-size:0.875rem;color:#94a3b8;'>Stato struttura</div>"
-                f"<div style='font-size:1.5rem;margin:4px 0;'>{badge_html}</div>"
-                f"<div style='font-size:0.8rem;color:{bridge_color};'>Ponte: <strong>{html.escape(bridge_label)}</strong> · Conf. {sig['confidenza']}</div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s2:
-            st.markdown(
-                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
-                f"border-radius:10px;padding:12px 14px;'>"
-                f"<div style='font-size:0.875rem;color:#94a3b8;'>Supporto 60gg</div>"
-                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{supp_val_str}</div>"
-                f"<div style='font-size:0.8rem;color:{supp_color};'>{html.escape(supp_txt)}</div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s3:
-            st.markdown(
-                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
-                f"border-radius:10px;padding:12px 14px;'>"
-                f"<div style='font-size:0.875rem;color:#94a3b8;'>Resistenza 60gg</div>"
-                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{res_val_str}</div>"
-                f"<div style='font-size:0.8rem;color:{res_color};'>{html.escape(res_txt)}</div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s4:
-            st.markdown(
-                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
-                f"border-radius:10px;padding:12px 14px;'>"
-                f"<div style='font-size:0.875rem;color:#94a3b8;'>SMA 20</div>"
-                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{sma20_str}</div>"
-                f"<div style='font-size:0.8rem;color:{sma20_color};'>{html.escape(sma20_txt)}</div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-        with s5:
-            st.markdown(
-                f"<div style='background:rgba(30,41,59,0.45);border:1px solid rgba(148,163,184,0.18);"
-                f"border-radius:10px;padding:12px 14px;'>"
-                f"<div style='font-size:0.875rem;color:#94a3b8;'>SMA 50</div>"
-                f"<div style='font-size:1.5rem;margin:4px 0;color:#f8fafc;'>{sma50_str}</div>"
-                f"<div style='font-size:0.8rem;color:{sma50_color};'>{html.escape(sma50_txt)}</div>"
-                f"</div>",
-                unsafe_allow_html=True,
-            )
+        cards_spec = [
+            (
+                s1,
+                "Stato struttura",
+                badge_html,
+                bridge_color,
+                f"Ponte: <strong>{html.escape(bridge_label)}</strong> · Conf. {sig['confidenza']}",
+            ),
+            (
+                s2,
+                "Supporto 60gg",
+                supp_val_str,
+                supp_color,
+                html.escape(supp_txt),
+            ),
+            (
+                s3,
+                "Resistenza 60gg",
+                res_val_str,
+                res_color,
+                html.escape(res_txt),
+            ),
+            (
+                s4,
+                "SMA 20",
+                sma20_str,
+                sma20_color,
+                html.escape(sma20_txt),
+            ),
+            (
+                s5,
+                "SMA 50",
+                sma50_str,
+                sma50_color,
+                html.escape(sma50_txt),
+            ),
+        ]
+        for col_box, lbl, val_html, sub_color, sub_html in cards_spec:
+            with col_box:
+                st.markdown(
+                    f"<div class='struct-card'>"
+                    f"<div class='struct-card-label'>{lbl}</div>"
+                    f"<div class='struct-card-value'>{val_html}</div>"
+                    f"<div class='struct-card-sub' style='color:{sub_color};'>{sub_html}</div>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
         st.caption(sig["motivo"])
 
         if price_df is not None and not price_df.empty and len(price_df) >= 20:
@@ -2797,6 +2822,31 @@ def render_structure_signal_box(
                 width="stretch",
             )
 
+
+SINTESI_BADGE_MAP = {
+    "Favorevole": "🟢 Favorevole",
+    "Da valutare": "🟡 Da valutare",
+    "Cautela": "🔴 Cautela",
+}
+
+RISK_BADGE_MAP = {
+    "Basso": "🟢 Basso",
+    "Medio": "🟡 Medio",
+    "Alto": "🔴 Alto",
+}
+
+VAL_BADGE_MAP = {
+    "Sottovalutata": "🟢 Sottovalutata",
+    "In linea": "🟡 In linea",
+    "Sopravvalutata": "🔴 Sopravvalutata",
+    "N/D": "⚪ N/D",
+}
+
+ALERT_BADGE_MAP = {
+    "Valuta uscita / Stop": "🔴 Valuta uscita / Stop",
+    "Attenzione": "🟡 Attenzione",
+    "Mantieni / Monitora": "🟢 Mantieni / Monitora",
+}
 
 def _bias_label(row: pd.Series) -> str:
     med = float(row.get("Rend. Mediano", 0.0))
@@ -3023,22 +3073,9 @@ def render_sell_portfolio_tab():
             return "Attenzione"
         return "Mantieni / Monitora"
 
-    alert_badge_map = {
-        "Valuta uscita / Stop": "🔴 Valuta uscita / Stop",
-        "Attenzione": "🟡 Attenzione",
-        "Mantieni / Monitora": "🟢 Mantieni / Monitora",
-    }
-    sintesi_badge_map = {
-        "Favorevole": "🟢 Favorevole",
-        "Da valutare": "🟡 Da valutare",
-        "Cautela": "🔴 Cautela",
-    }
-    val_badge_map = {
-        "Sottovalutata": "🟢 Sottovalutata",
-        "In linea": "🟡 In linea",
-        "Sopravvalutata": "🔴 Sopravvalutata",
-        "N/D": "⚪ N/D",
-    }
+    alert_badge_map = ALERT_BADGE_MAP
+    sintesi_badge_map = SINTESI_BADGE_MAP
+    val_badge_map = VAL_BADGE_MAP
     alert_order = {
         "Valuta uscita / Stop": 0,
         "Attenzione": 1,
