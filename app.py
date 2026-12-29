@@ -1542,14 +1542,11 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         x_enc = alt.X(
             "Data_mmdd:N",
             sort=None,
-            title="Data seduta (MM-DD)",
+            title="Sedute (ultime 20)",
             scale=alt.Scale(paddingInner=0.32, paddingOuter=0.15),
             axis=alt.Axis(
-                labelAngle=-90,
-                labelAlign="right",
-                labelBaseline="middle",
-                labelOverlap=False,
-                labelLimit=0,
+                labels=False,
+                ticks=False,
                 grid=False,
             ),
         )
