@@ -54,6 +54,17 @@ st.markdown(
         border-radius: 10px;
         padding: 12px 14px;
     }
+    @media (max-width: 640px) {
+        [data-testid="stMetric"] {
+            padding: 8px 10px;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.25rem !important;
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.78rem !important;
+        }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1499,9 +1510,12 @@ def build_daily_returns_20d_df(price_df: pd.DataFrame, days: int = 20) -> pd.Dat
     sub = df.dropna(subset=["Rend_pct"]).tail(days).copy()
     if sub.empty:
         return pd.DataFrame()
-    sub["Data_str"] = pd.to_datetime(sub["Data"]).dt.strftime("%Y-%m-%d")
+    dt_idx = pd.to_datetime(sub["Data"])
+    sub["Data_str"] = dt_idx.dt.strftime("%Y-%m-%d")
+    sub["Data_mmdd"] = dt_idx.dt.strftime("%m-%d")
     sub["Rend_pct"] = sub["Rend_pct"].round(2)
-    return sub[["Data", "Data_str", "Close", "Rend_pct"]]
+    sub["Rend_lbl"] = sub["Rend_pct"].apply(lambda v: f"{v:+.1f}%")
+    return sub[["Data", "Data_str", "Data_mmdd", "Close", "Rend_pct", "Rend_lbl"]]
 
 
 def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
@@ -1521,22 +1535,30 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         m3.metric("Giorni positivi", f"{pos_days}/{len(vals)}")
         m4.metric("Range min / max", f"{float(vals.min()):+.2f}% / {float(vals.max()):+.2f}%")
 
-        max_abs = max(1.0, float(vals.abs().max()) * 1.12)
+        mean_20d = float(vals.mean())
+        max_abs = max(1.0, float(vals.abs().max()) * 1.25)
+        y_scale = alt.Scale(domain=[-max_abs, max_abs], nice=True)
+
+        x_enc = alt.X(
+            "Data_mmdd:N",
+            sort=None,
+            title="Data seduta (MM-DD)",
+            scale=alt.Scale(paddingInner=0.32, paddingOuter=0.15),
+            axis=alt.Axis(labelAngle=-35, labelOverlap=False, labelLimit=0, grid=False),
+        )
+        y_enc = alt.Y(
+            "Rend_pct:Q",
+            title="Rendimento giornaliero (%)",
+            scale=y_scale,
+            axis=alt.Axis(grid=True, gridOpacity=0.16),
+        )
+
         bars = (
             alt.Chart(ret_df)
-            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, size=24)
+            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
             .encode(
-                x=alt.X(
-                    "Data_str:N",
-                    sort=None,
-                    title="Data seduta",
-                    axis=alt.Axis(labelAngle=-35, labelOverlap=False),
-                ),
-                y=alt.Y(
-                    "Rend_pct:Q",
-                    title="Rendimento giornaliero (%)",
-                    scale=alt.Scale(domain=[-max_abs, max_abs], nice=True),
-                ),
+                x=x_enc,
+                y=y_enc,
                 color=alt.condition(
                     alt.datum.Rend_pct >= 0,
                     alt.value("#16a34a"),
@@ -1549,17 +1571,55 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
                 ],
             )
         )
+
+        df_lbl = ret_df[ret_df["Rend_pct"].abs() >= 1.0].copy()
+        labels_pos = (
+            alt.Chart(df_lbl[df_lbl["Rend_pct"] >= 0])
+            .mark_text(
+                align="center",
+                baseline="bottom",
+                dy=-4,
+                fontSize=9.5,
+                fontWeight="bold",
+                color="#86efac",
+            )
+            .encode(x=x_enc, y=y_enc, text="Rend_lbl:N")
+        )
+        labels_neg = (
+            alt.Chart(df_lbl[df_lbl["Rend_pct"] < 0])
+            .mark_text(
+                align="center",
+                baseline="top",
+                dy=6,
+                fontSize=9.5,
+                fontWeight="bold",
+                color="#fca5a5",
+            )
+            .encode(x=x_enc, y=y_enc, text="Rend_lbl:N")
+        )
+
         zero_line = (
             alt.Chart(pd.DataFrame({"y": [0.0]}))
             .mark_rule(strokeDash=[4, 4], color="#9ca3af")
-            .encode(y="y:Q")
+            .encode(y=alt.Y("y:Q", scale=y_scale))
         )
-        st.altair_chart(
-            (bars + zero_line).properties(
-                height=380,
-                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute",
-            ),
-            width="stretch",
+        mean_line = (
+            alt.Chart(pd.DataFrame({"y": [mean_20d]}))
+            .mark_rule(strokeDash=[2, 3], strokeWidth=1.4, color="#60a5fa")
+            .encode(y=alt.Y("y:Q", scale=y_scale))
+        )
+
+        chart_20d = (
+            alt.layer(bars, labels_pos, labels_neg, zero_line, mean_line)
+            .resolve_scale(y="shared")
+            .properties(
+                height=360,
+                title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute (media {mean_20d:+.2f}%)",
+            )
+        )
+        st.altair_chart(chart_20d, width="stretch")
+        st.caption(
+            "Etichette su |rendimento| ≥ 1.0% · Linea blu tratteggiata: media 20gg · Data completa nel tooltip."
         )
 
 
