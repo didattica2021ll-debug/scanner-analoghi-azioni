@@ -79,21 +79,6 @@ st.markdown(
             font-size: 0.78rem !important;
         }
     }
-    @media (max-width: 768px) {
-        .analog-legend-mobile {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px 14px;
-            align-items: center;
-            margin: 6px 0 12px 0;
-            padding: 8px 10px;
-            border-radius: 8px;
-            background: rgba(15, 23, 42, 0.55);
-            border: 1px solid rgba(148, 163, 184, 0.2);
-            font-size: 12px;
-            color: #cbd5e1;
-        }
-    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1818,6 +1803,7 @@ def render_price_and_analogs_detail(
                         ),
                         color=alt.Color(
                             "Esito:N",
+                            title="Fascia rendimento",
                             scale=alt.Scale(
                                 domain=[
                                     f"Target (>= +{target_ret_pct:.1f}%)",
@@ -1825,13 +1811,6 @@ def render_price_and_analogs_detail(
                                     "Negativo (< 0%)",
                                 ],
                                 range=["#16a34a", "#3b82f6", "#dc2626"],
-                            ),
-                            legend=alt.Legend(
-                                title="Fascia rendimento",
-                                orient="bottom",
-                                direction="horizontal",
-                                titleAnchor="start",
-                                offset=42,
                             ),
                         ),
                         tooltip=[
