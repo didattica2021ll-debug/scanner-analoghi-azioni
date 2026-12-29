@@ -1521,21 +1521,21 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         m3.metric("Giorni positivi", f"{pos_days}/{len(vals)}")
         m4.metric("Range min / max", f"{float(vals.min()):+.2f}% / {float(vals.max()):+.2f}%")
 
-        max_abs = max(1.0, float(vals.abs().max()) * 1.15)
+        max_abs = max(1.0, float(vals.abs().max()) * 1.12)
         bars = (
             alt.Chart(ret_df)
-            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, size=24)
             .encode(
                 x=alt.X(
                     "Data_str:N",
                     sort=None,
                     title="Data seduta",
-                    axis=alt.Axis(labelAngle=-35),
+                    axis=alt.Axis(labelAngle=-35, labelOverlap=False),
                 ),
                 y=alt.Y(
                     "Rend_pct:Q",
                     title="Rendimento giornaliero (%)",
-                    scale=alt.Scale(domain=[-max_abs, max_abs]),
+                    scale=alt.Scale(domain=[-max_abs, max_abs], nice=True),
                 ),
                 color=alt.condition(
                     alt.datum.Rend_pct >= 0,
@@ -1556,7 +1556,7 @@ def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
         )
         st.altair_chart(
             (bars + zero_line).properties(
-                height=240,
+                height=380,
                 title=f"{selected_ticker} — Rendimenti giornalieri (%) ultime {len(ret_df)} sedute",
             ),
             width="stretch",
