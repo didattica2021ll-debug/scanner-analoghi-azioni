@@ -1,8 +1,15 @@
+import hashlib
+import os
+import pickle
+import time
 import numpy as np
 import pandas as pd
 import yfinance as yf
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
+
+_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache_scanner")
+_CACHE_TTL_SECONDS = 3600  # 1 ora (allineato a app_2)
 
 NOMI_FTSE_MIB = {
     "A2A.MI": "A2A S.p.A.",
@@ -357,10 +364,29 @@ def backtest_analog_strategy(
     }
 
 
+def _batch_cache_path(tickers: list[str], period: str) -> str:
+    key = f"{period}|" + ",".join(sorted({t.upper().strip() for t in tickers}))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(_CACHE_DIR, f"batch_{period}_{digest}.pkl")
+
+
 def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataFrame]:
-    """Scarica i dati OHLCV per un blocco di ticker gestendo i vari formati MultiIndex di yfinance."""
+    """Scarica i dati OHLCV per un blocco di ticker con cache su disco (TTL 6h) e gestione MultiIndex."""
     if not tickers:
         return {}
+
+    clean_tickers = sorted({str(t).upper().strip() for t in tickers if str(t).strip()})
+    cache_path = _batch_cache_path(clean_tickers, period)
+    try:
+        if os.path.exists(cache_path):
+            age = time.time() - os.path.getmtime(cache_path)
+            if age <= _CACHE_TTL_SECONDS:
+                with open(cache_path, "rb") as fh:
+                    cached_map = pickle.load(fh)
+                if isinstance(cached_map, dict):
+                    return {t: cached_map[t] for t in tickers if t in cached_map}
+    except Exception:
+        pass
 
     raw = yf.download(
         tickers=tickers,
@@ -368,7 +394,7 @@ def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataF
         interval="1d",
         group_by="ticker",
         auto_adjust=True,
-        threads=False,
+        threads=True,
         progress=False,
     )
 
@@ -410,5 +436,13 @@ def download_batch(tickers: list[str], period: str = "5y") -> dict[str, pd.DataF
                     result[t] = sub
         except Exception:
             continue
+
+    if result:
+        try:
+            os.makedirs(_CACHE_DIR, exist_ok=True)
+            with open(cache_path, "wb") as fh:
+                pickle.dump(result, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception:
+            pass
 
     return result

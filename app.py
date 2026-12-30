@@ -273,7 +273,7 @@ def load_portfolio_from_cloud(portfolio_id: str) -> tuple[bool, list[str], str]:
         resp = requests.get(
             url,
             params={"id": pid, "token": _sync_token()},
-            timeout=20,
+            timeout=7,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -300,7 +300,7 @@ def save_portfolio_to_cloud(portfolio_id: str, tickers: list[str]) -> tuple[bool
                 "tickers": sorted({str(t).strip().upper() for t in tickers if str(t).strip()}),
                 "token": _sync_token(),
             },
-            timeout=20,
+            timeout=7,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -829,16 +829,14 @@ def fetch_valuation_snapshot(tickers_tuple: tuple[str, ...]) -> dict[str, dict]:
             else:
                 retry_syms.append(sym)
 
-    if retry_syms:
-        fresh_map = _fetch_valuation_snapshot_cached(tuple(retry_syms))
-        for sym in retry_syms:
-            fresh = fresh_map.get(sym, cached.get(sym, {}))
-            merged = _merge_with_fallback(sym, fresh, fallback_map)
-            if merged.get("_ok"):
-                failed_cache.pop(sym, None)
-            else:
-                failed_cache[sym] = {"ts": now, "data": merged}
-            out[sym] = merged
+    for sym in retry_syms:
+        entry = cached.get(sym, {})
+        merged = _merge_with_fallback(sym, entry, fallback_map)
+        if merged.get("_ok"):
+            failed_cache.pop(sym, None)
+        else:
+            failed_cache[sym] = {"ts": now, "data": merged}
+        out[sym] = merged
 
     return out
 
@@ -877,7 +875,7 @@ def _index_medians_by_sector(index_tickers: tuple[str, ...]) -> tuple[dict[str, 
 
 def enrich_with_fair_value(
     df_res: pd.DataFrame,
-    include_sp500_benchmark: bool = True,
+    include_sp500_benchmark: bool = False,
 ) -> pd.DataFrame:
     """
     Calcola Fair Value stimato confrontando multipli (P/E, P/B) con le mediane di settore.
@@ -1532,10 +1530,10 @@ def build_daily_returns_20d_df(price_df: pd.DataFrame, days: int = 20) -> pd.Dat
     return sub[["Data", "Data_str", "Data_mmdd", "Close", "Rend_pct", "Rend_lbl"]]
 
 
-def render_daily_returns_20d_expander(section_key: str, selected_ticker: str):
+def render_daily_returns_20d_expander(section_key: str, selected_ticker: str, price_df: pd.DataFrame | None = None):
     """Mostra un expander chiuso di default con istogramma dei rendimenti giornalieri a 20 sedute."""
     with st.expander("Rendimenti giornalieri (ultime 20 sedute)", expanded=False):
-        hist_df = fetch_price_history(selected_ticker, "6mo")
+        hist_df = price_df if price_df is not None else fetch_price_history(selected_ticker, "6mo")
         ret_df = build_daily_returns_20d_df(hist_df, days=20)
         if ret_df.empty:
             st.info("Storico insufficiente per calcolare i rendimenti giornalieri a 20 sedute.")
@@ -1717,11 +1715,15 @@ def render_price_and_analogs_detail(
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
 
-    struct_df = fetch_price_history(selected_ticker, "6mo")
+    hist_6mo_df = (
+        price_df
+        if (range_col == "6 mesi" and not price_df.empty)
+        else fetch_price_history(selected_ticker, "6mo")
+    )
     render_structure_signal_box(
         section_key=section_key,
         selected_ticker=selected_ticker,
-        price_df=struct_df,
+        price_df=hist_6mo_df,
         detail_row=detail_row,
     )
 
@@ -1736,6 +1738,7 @@ def render_price_and_analogs_detail(
     render_daily_returns_20d_expander(
         section_key=section_key,
         selected_ticker=selected_ticker,
+        price_df=hist_6mo_df,
     )
 
     if show_portfolio_checkbox:
@@ -2114,7 +2117,7 @@ def render_asset_tab(
         if allow_market_baskets:
             include_sp500_bench = st.checkbox(
                 "Benchmark Fair Value su intero S&P 500 (500 titoli, cache 3h)",
-                value=True,
+                value=False,
                 key=sp500_bench_key,
                 help="FTSE MIB, CAC 40 e S&P 500 usano l'intero indice. Deseleziona solo se vuoi usare il sottoinsieme corrente per l'S&P 500.",
             )
@@ -3029,7 +3032,7 @@ def render_sell_portfolio_tab():
             k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
 
         default_sell_sp500 = bool(
-            st.session_state.get("azioni_scan_state", {}).get("sp500_bench", True)
+            st.session_state.get("azioni_scan_state", {}).get("sp500_bench", False)
         )
         if "sell_sp500_bench" not in st.session_state:
             st.session_state["sell_sp500_bench"] = default_sell_sp500
@@ -3053,7 +3056,7 @@ def render_sell_portfolio_tab():
         return
 
     df_sell = ensure_result_schema(pd.DataFrame(raw_results))
-    sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", True))
+    sp500_sell_active = bool(st.session_state.get("sell_sp500_bench", False))
     df_sell = enrich_with_fair_value(
         df_sell,
         include_sp500_benchmark=sp500_sell_active,
