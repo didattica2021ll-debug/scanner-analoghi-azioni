@@ -1709,14 +1709,7 @@ def render_price_and_analogs_detail(
             )
             price_chart = area_layer + fv_line + fv_text
 
-        st.caption(
-            f"[{section_key}] {selected_ticker} | rows={len(price_df)} | "
-            f"min={y_vals.min():.2f} max={y_vals.max():.2f} | fv={fv_val} | "
-            f"dom=[{max(0.0, y_min_p - pad_p):.2f}, {y_max_p + pad_p:.2f}]"
-        )
-
         st.altair_chart(price_chart.properties(height=280), width="stretch")
-
         st.caption(f"Prezzo iniziale periodo: {start_p:.2f}")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
