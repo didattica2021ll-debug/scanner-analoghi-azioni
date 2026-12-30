@@ -27,6 +27,7 @@ NOMI_FTSE_MIB = {
     "ENI.MI": "Eni S.p.A.",
     "ERG.MI": "ERG S.p.A.",
     "FBK.MI": "FinecoBank Banca Fineco S.p.A.",
+    "FCT.MI": "Fincantieri",
     "G.MI": "Assicurazioni Generali S.p.A.",
     "HER.MI": "Hera S.p.A.",
     "IG.MI": "Italgas S.p.A.",
