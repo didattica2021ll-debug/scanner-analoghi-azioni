@@ -1668,14 +1668,11 @@ def render_price_and_analogs_detail(
         y_min_p = float(min(y_vals.min(), float(fv_val))) if has_fv else float(y_vals.min())
         y_max_p = float(max(y_vals.max(), float(fv_val))) if has_fv else float(y_vals.max())
         pad_p = max((y_max_p - y_min_p) * 0.08, 0.01)
+        y_scale_p = alt.Scale(domain=[max(0.0, y_min_p - pad_p), y_max_p + pad_p])
 
         base_price = alt.Chart(price_df).encode(
             x=alt.X("Data:T", title="Data"),
-            y=alt.Y(
-                "Close:Q",
-                title="Prezzo",
-                scale=alt.Scale(domain=[max(0.0, y_min_p - pad_p), y_max_p + pad_p]),
-            ),
+            y=alt.Y("Close:Q", title="Prezzo", scale=y_scale_p),
             tooltip=[
                 alt.Tooltip("Data:T", title="Data"),
                 alt.Tooltip("Close:Q", title="Prezzo", format=".2f"),
@@ -1694,22 +1691,28 @@ def render_price_and_analogs_detail(
             ),
         )
 
-        price_chart = area_layer
+        layers = [area_layer]
         if has_fv:
             fv_float = float(fv_val)
+            fv_df = pd.DataFrame({"y": [fv_float], "label": [f"FV {fv_float:.2f}"]})
             fv_line = (
-                alt.Chart(pd.DataFrame({"y": [fv_float], "label": [f"Fair Value: {fv_float:.2f}"]}))
+                alt.Chart(fv_df)
                 .mark_rule(strokeDash=[5, 4], strokeWidth=1.8, color="#22c55e")
-                .encode(y="y:Q", tooltip=[alt.Tooltip("label:N", title="Riferimento")])
+                .encode(y=alt.Y("y:Q", scale=y_scale_p), tooltip="label:N")
             )
             fv_text = (
-                alt.Chart(pd.DataFrame({"y": [fv_float], "label": [f"FV {fv_float:.2f}"]}))
+                alt.Chart(fv_df)
                 .mark_text(align="left", dx=6, dy=-6, color="#4ade80", fontSize=11, fontWeight="bold")
-                .encode(y="y:Q", text="label:N")
+                .encode(y=alt.Y("y:Q", scale=y_scale_p), text="label:N")
             )
-            price_chart = area_layer + fv_line + fv_text
+            layers.extend([fv_line, fv_text])
 
-        st.altair_chart(price_chart.properties(height=280), width="stretch")
+        price_chart = alt.layer(*layers).resolve_scale(y="shared").properties(height=280)
+        st.altair_chart(
+            price_chart,
+            width="stretch",
+            key=f"{section_key}_price_chart_{selected_ticker}_{range_col}",
+        )
         st.caption(f"Prezzo iniziale periodo: {start_p:.2f}")
     else:
         st.info("Serie storica del prezzo non disponibile per l'intervallo selezionato.")
@@ -2490,21 +2493,60 @@ def render_asset_tab(
         st.info("Imposta i parametri qui sopra e clicca su **Avvia analisi**.")
 
 
+def _bias_label(row: pd.Series) -> str:
+    med = float(row.get("Rend. Mediano", 0.0))
+    p10 = float(row.get("Rischio P10", 0.0))
+    if med < -1.5 or p10 < -18.0:
+        return "Ribassista"
+    if med > 1.5 and p10 > -12.0:
+        return "Rialzista"
+    return "Neutro"
+
+
+def compute_hybrid_bias(
+    row: pd.Series,
+    structure: str,
+    data_ok: bool = True,
+) -> tuple[str, str, str]:
+    """
+    Punto 1 + Punto 3:
+    Combina il bias kNN con la struttura tecnica 60gg (Bias ibrido) e restituisce
+    (bias_ibrido, allineamento_esplicito, nota_regime).
+    """
+    knn_bias = _bias_label(row)
+    if not data_ok:
+        return ("Neutro", "Da verificare", "Dati tecnici 60gg non disponibili")
+
+    if knn_bias == "Rialzista" and structure == "Rialzista":
+        return ("Rialzista", "Confermato", "kNN + Trend allineati")
+    if knn_bias == "Ribassista" and structure == "Breakdown":
+        return ("Ribassista", "Confermato", "kNN + Breakdown allineati")
+    if knn_bias == "Rialzista" and structure == "Breakdown":
+        return ("Neutro", "Contro-trend (Breakdown)", "kNN positivo ma rottura tecnica")
+    if knn_bias == "Ribassista" and structure == "Rialzista":
+        return ("Neutro", "Divergenza (rimbalzo)", "Trend sopra livelli ma kNN debole")
+    if knn_bias == "Neutro" and structure == "Breakdown":
+        return ("Ribassista", "Debolezza strutturale", "Trend sotto supporto/SMA")
+    if knn_bias == "Neutro" and structure == "Rialzista":
+        return ("Rialzista", "Supporto tecnico", "Trend impostato al rialzo")
+    return (knn_bias, "Parziale / Neutro", "Segnali misti o fascia laterale")
+
+
 def resolve_bridge_state(bias: str, structure: str, data_ok: bool = True) -> tuple[str, str]:
-    """Riconcilia Bias (tabella portafoglio) e Struttura tecnica (dettaglio) in uno stato ponte esplicito."""
+    """Riconcilia Bias e Struttura tecnica in uno stato esplicito per il dettaglio."""
     if not data_ok:
         return ("Da verificare", "warn")
     if bias == "Ribassista" and structure == "Breakdown":
-        return ("Ribassista", "aligned_down")
+        return ("Confermato (ribassista)", "aligned_down")
     if bias == "Rialzista" and structure == "Rialzista":
-        return ("Rialzista", "aligned_up")
+        return ("Confermato (rialzista)", "aligned_up")
     if bias == "Neutro" and structure == "Neutro":
         return ("Neutro", "aligned_flat")
-    if bias == "Ribassista" and structure in {"Neutro", "Rialzista"}:
-        return ("Divergenza (kNN ribassista)", "div_down")
-    if bias == "Rialzista" and structure in {"Neutro", "Ribassista"}:
-        return ("Divergenza (kNN rialzista)", "div_up")
-    return ("Divergenza", "div_mixed")
+    if structure == "Breakdown":
+        return ("Contro-trend (Breakdown)", "div_down")
+    if structure == "Rialzista":
+        return ("Divergenza (rimbalzo)", "div_up")
+    return ("Parziale / Neutro", "div_mixed")
 
 
 def _level_delta_from_price(price: float, level: float, kind: str) -> tuple[float | None, str]:
@@ -2530,7 +2572,7 @@ def compute_price_structure_signal(
     Classifica la struttura tecnica recente del titolo in:
     - Breakdown (📉 rottura ribassista sotto il supporto locale / minimo di periodo)
     - Rialzista (📈 struttura sopra trend/supporto e breakout o momentum positivo)
-    - Neutro (➖ consolidamento / fascia laterale o dati insufficienti)
+    - Neutro (― consolidamento / fascia laterale o dati insufficienti)
     """
     default_out = {
         "stato": "Neutro",
@@ -2663,17 +2705,17 @@ def render_structure_signal_box(
             unsafe_allow_html=True,
         )
 
-        bias_row = str(detail_row.get("Bias", _bias_label(detail_row)))
         data_ok = (
             pd.notna(sig["prezzo_rif"])
             and pd.notna(sig["supporto"])
             and pd.notna(sig["resistenza"])
         )
-        bridge_label, bridge_kind = resolve_bridge_state(
-            bias=bias_row,
-            structure=stato,
-            data_ok=data_ok,
-        )
+        bias_row = str(detail_row.get("Bias", ""))
+        align_row = str(detail_row.get("KNN/Grafico", detail_row.get("Allineamento", "")))
+        if not bias_row or not align_row:
+            bias_row, align_row, _ = compute_hybrid_bias(detail_row, stato, data_ok=data_ok)
+
+        _, bridge_kind = resolve_bridge_state(bias_row, stato, data_ok=data_ok)
         bridge_color = (
             "#f59e0b"
             if bridge_kind in {"div_down", "div_up", "div_mixed", "warn"}
@@ -2711,7 +2753,7 @@ def render_structure_signal_box(
                 "Stato struttura",
                 badge_html,
                 bridge_color,
-                f"Ponte: <strong>{html.escape(bridge_label)}</strong> · Conf. {sig['confidenza']}",
+                f"KNN/Grafico: <strong>{html.escape(align_row)}</strong> · Conf. {sig['confidenza']}",
             ),
             (
                 s2,
@@ -2814,16 +2856,6 @@ ALERT_BADGE_MAP = {
     "Attenzione": "🟡 Attenzione",
     "Mantieni / Monitora": "🟢 Mantieni / Monitora",
 }
-
-
-def _bias_label(row: pd.Series) -> str:
-    med = float(row.get("Rend. Mediano", 0.0))
-    p10 = float(row.get("Rischio P10", 0.0))
-    if med < -1.5 or p10 < -18.0:
-        return "Ribassista"
-    if med > 1.5 and p10 > -12.0:
-        return "Rialzista"
-    return "Neutro"
 
 
 def render_sell_portfolio_tab():
@@ -3055,8 +3087,9 @@ def render_sell_portfolio_tab():
     df_sell["Alert Uscita"] = [alert_badge_map.get(a, a) for a in raw_alerts]
     df_sell["Sintesi"] = [sintesi_badge_map.get(str(s), str(s)) for s in df_sell["Sintesi"]]
     df_sell["Valutazione"] = [val_badge_map.get(str(v), str(v)) for v in df_sell["Valutazione"]]
-    df_sell["Bias"] = [_bias_label(r) for _, r in df_sell.iterrows()]
-    bridge_vals = []
+
+    hybrid_bias_vals = []
+    align_vals = []
     for _, r in df_sell.iterrows():
         t_sym = str(r["Ticker"])
         p_df = fetch_price_history(t_sym, "6mo")
@@ -3066,9 +3099,13 @@ def render_sell_portfolio_tab():
             and pd.notna(sig_r["supporto"])
             and pd.notna(sig_r["resistenza"])
         )
-        b_lbl, _ = resolve_bridge_state(r["Bias"], sig_r["stato"], data_ok=data_ok_r)
-        bridge_vals.append(b_lbl)
-    df_sell["Stato / Ponte"] = bridge_vals
+        b_h, a_h, _ = compute_hybrid_bias(r, sig_r["stato"], data_ok=data_ok_r)
+        hybrid_bias_vals.append(b_h)
+        align_vals.append(a_h)
+
+    df_sell["Bias"] = hybrid_bias_vals
+    df_sell["KNN/Grafico"] = align_vals
+
     df_sell = (
         df_sell.sort_values(
             by=["_alert_rank", p10_col, med_col],
@@ -3084,10 +3121,10 @@ def render_sell_portfolio_tab():
             "*Attenzione* (P10 < -10% o Mediano < 0%) · *Mantieni / Monitora* (resto)\n"
             "- **Valutazione FV**: *Sottovalutata* (≤ -15% vs Fair Value) · *In linea* (-15%..+15%) · "
             "*Sopravvalutata* (≥ +15%)\n"
-            "- **Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · "
-            "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\n"
-            "- **Stato / Ponte**: riconcilia *Bias* (tabella) e *Struttura tecnica* (dettaglio); "
-            "segnala *Divergenza (kNN ribassista/rialzista)* quando i due livelli non coincidono\n"
+            "- **Bias (ibrido)**: combina *kNN* (Mediano/P10) con la *Struttura tecnica* 60gg; "
+            "i contrasti netti vengono declassati a *Neutro*\n"
+            "- **KNN/Grafico**: *Confermato* (kNN e struttura concordi), *Contro-trend (Breakdown)*, "
+            "*Divergenza (rimbalzo)*, *Debolezza strutturale*, *Supporto tecnico* o *Parziale / Neutro*\n"
             "- **Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
             "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)"
         )
@@ -3097,7 +3134,7 @@ def render_sell_portfolio_tab():
         "Azienda",
         "Alert Uscita",
         "Bias",
-        "Stato / Ponte",
+        "KNN/Grafico",
         "Prezzo",
         med_col,
         p10_col,
@@ -3116,22 +3153,22 @@ def render_sell_portfolio_tab():
             pass
         return ""
 
-    def _color_bias_bridge(val):
+    def _color_bias_align(val):
         s = str(val or "")
-        if "Divergenza" in s or "Da verificare" in s:
+        if "Contro-trend" in s or "Divergenza" in s or "Debolezza" in s or "Da verificare" in s:
             return "color: #f59e0b; font-weight: 600;"
-        if "Rialzista" in s:
+        if "Confermato" in s or "Rialzista" in s or "Supporto tecnico" in s:
             return "color: #4ade80; font-weight: 600;"
         if "Ribassista" in s:
             return "color: #f87171; font-weight: 600;"
-        if "Neutro" in s:
+        if "Neutro" in s or "Parziale" in s:
             return "color: #cbd5e1;"
         return ""
 
     styled_sell = (
         df_sell[cols_sell]
         .style.map(_color_signed_sell, subset=[med_col, p10_col])
-        .map(_color_bias_bridge, subset=["Bias", "Stato / Ponte"])
+        .map(_color_bias_align, subset=["Bias", "KNN/Grafico"])
     )
 
     sell_event = st.dataframe(
@@ -3139,7 +3176,7 @@ def render_sell_portfolio_tab():
         column_config={
             "Alert Uscita": st.column_config.TextColumn("Alert Uscita"),
             "Bias": st.column_config.TextColumn("Bias"),
-            "Stato / Ponte": st.column_config.TextColumn("Stato / Ponte"),
+            "KNN/Grafico": st.column_config.TextColumn("KNN/Grafico"),
             "Prezzo": st.column_config.NumberColumn("Prezzo", format="%.2f"),
             med_col: st.column_config.NumberColumn(med_col, format="%+.2f%%"),
             p10_col: st.column_config.NumberColumn(p10_col, format="%+.2f%%"),
