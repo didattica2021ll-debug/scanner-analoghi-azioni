@@ -30,6 +30,7 @@ NOMI_FTSE_MIB = {
     "FCT.MI": "Fincantieri",
     "G.MI": "Assicurazioni Generali S.p.A.",
     "HER.MI": "Hera S.p.A.",
+    "IF.MI": "Banca Ifis",
     "IG.MI": "Italgas S.p.A.",
     "INW.MI": "Infrastrutture Wireless Italiane S.p.A.",
     "IP.MI": "Interpump Group S.p.A.",
