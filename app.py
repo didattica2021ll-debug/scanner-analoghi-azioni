@@ -509,6 +509,7 @@ def get_cac40_tickers() -> list[str]:
     mapping = get_cac40_names_and_tickers()
     return sorted(list(mapping.keys())) if mapping else sorted(list(CAC40_BASE.keys()))
 
+
 @st.cache_data(ttl=86400, show_spinner=False)
 def get_ftse_mid_cap_names_and_tickers() -> dict[str, str]:
     """Recupera ticker e nome dei componenti FTSE Italia Mid Cap da Wikipedia, con fallback locale."""
@@ -545,7 +546,6 @@ def get_ftse_mid_cap_tickers() -> list[str]:
     """Restituisce l'elenco dei ticker del FTSE Italia Mid Cap."""
     mapping = get_ftse_mid_cap_names_and_tickers()
     return sorted(list(mapping.keys())) if mapping else sorted(list(FTSE_MID_CAP_BASE.keys()))
-
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -2501,9 +2501,9 @@ def resolve_bridge_state(bias: str, structure: str, data_ok: bool = True) -> tup
     if bias == "Neutro" and structure == "Neutro":
         return ("Neutro", "aligned_flat")
     if bias == "Ribassista" and structure in {"Neutro", "Rialzista"}:
-        return ("Divergenza ribassista", "div_down")
+        return ("Divergenza (kNN ribassista)", "div_down")
     if bias == "Rialzista" and structure in {"Neutro", "Ribassista"}:
-        return ("Divergenza rialzista", "div_up")
+        return ("Divergenza (kNN rialzista)", "div_up")
     return ("Divergenza", "div_mixed")
 
 
@@ -2562,20 +2562,8 @@ def compute_price_structure_signal(
     sma20 = float(closes.iloc[-20:].mean())
     sma50 = float(closes.iloc[-50:].mean()) if len(closes) >= 50 else float(closes.mean())
 
-    dist_supp_pct = ((last_p / support) - 1.0) * 100.0 if support > 0 else np.nan
-    dist_res_pct = ((last_p / resistance) - 1.0) * 100.0 if resistance > 0 else np.nan
-
-    knn_med = np.nan
-    knn_p10 = np.nan
-    if detail_row is not None:
-        try:
-            knn_med = float(detail_row.get("Rend. Mediano", np.nan))
-        except Exception:
-            knn_med = np.nan
-        try:
-            knn_p10 = float(detail_row.get("Rischio P10", np.nan))
-        except Exception:
-            knn_p10 = np.nan
+    dist_supp_pct = ((support - last_p) / last_p) * 100.0 if last_p > 0 else np.nan
+    dist_res_pct = ((resistance - last_p) / last_p) * 100.0 if last_p > 0 else np.nan
 
     is_breakdown = (last_p < support * (1.0 - support_tol_pct / 100.0)) or (
         last_p < support and last_p < sma20 and last_p < sma50
@@ -2590,9 +2578,6 @@ def compute_price_structure_signal(
 
     is_bullish_breakout = last_p > resistance * (1.0 + breakout_tol_pct / 100.0)
     is_bullish_trend = (last_p > sma20) and (sma20 >= sma50 * 0.995) and (last_p > support * 1.03)
-    knn_supports_bull = (pd.notna(knn_med) and knn_med > 1.5) and (
-        pd.isna(knn_p10) or knn_p10 > -18.0
-    )
 
     if is_breakdown or is_soft_breakdown:
         stato = "Breakdown"
@@ -2604,7 +2589,7 @@ def compute_price_structure_signal(
             if is_soft_breakdown and not is_breakdown
             else f"Prezzo ({last_p:.2f}) sotto il supporto {lookback_days}gg ({support:.2f}, {dist_supp_pct:+.2f}%)."
         )
-    elif is_bullish_breakout or (is_bullish_trend and (pd.isna(knn_med) or knn_supports_bull or knn_med >= 0.0)):
+    elif is_bullish_breakout or is_bullish_trend:
         stato = "Rialzista"
         badge = "📈 Rialzista"
         conf = "Alta" if (is_bullish_breakout or (last_p > sma20 > sma50)) else "Media"
@@ -2829,6 +2814,7 @@ ALERT_BADGE_MAP = {
     "Attenzione": "🟡 Attenzione",
     "Mantieni / Monitora": "🟢 Mantieni / Monitora",
 }
+
 
 def _bias_label(row: pd.Series) -> str:
     med = float(row.get("Rend. Mediano", 0.0))
@@ -3101,7 +3087,7 @@ def render_sell_portfolio_tab():
             "- **Bias**: *Rialzista* (Mediano > +1.5% e P10 > -12%) · "
             "*Ribassista* (Mediano < -1.5% o P10 < -18%) · *Neutro* (intermedio)\n"
             "- **Stato / Ponte**: riconcilia *Bias* (tabella) e *Struttura tecnica* (dettaglio); "
-            "segnala *Divergenza ribassista/rialzista* quando i due livelli non coincidono\n"
+            "segnala *Divergenza (kNN ribassista/rialzista)* quando i due livelli non coincidono\n"
             "- **Sintesi**: *Favorevole* (Match Alta + Prob. Target ≥ 30% + P10 ≥ -15%) · "
             "*Cautela* (Match Bassa, Prob. Target < 15% o P10 < -20%) · *Da valutare* (intermedio)"
         )
