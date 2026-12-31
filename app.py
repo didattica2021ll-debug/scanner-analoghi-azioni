@@ -1046,7 +1046,7 @@ def _fmt_event_date(ts: pd.Timestamp | None, today: pd.Timestamp) -> tuple[str, 
     if ts is None or pd.isna(ts):
         return "N/D", None
     delta_days = int((ts - today).days)
-    date_str = ts.strftime("%Y-%m-%d")
+    date_str = ts.strftime("%d/%m/%Y")
     if delta_days == 0:
         return date_str, "oggi"
     if delta_days > 0:
@@ -1055,36 +1055,34 @@ def _fmt_event_date(ts: pd.Timestamp | None, today: pd.Timestamp) -> tuple[str, 
 
 
 def render_financial_events_box(selected_ticker: str):
-    """Mostra prossime date utili e dividendi nel Dettaglio Titolo con avviso se entro 10 giorni."""
+    """Mostra prossime date utili e pagamento dividendo (formato GG/MM/AAAA) con avviso entro 10gg."""
     ev = fetch_financial_events(selected_ticker)
     today = pd.Timestamp.today().normalize()
 
     ed_str, ed_delta = _fmt_event_date(ev.get("earnings_date"), today)
-    ex_str, ex_delta = _fmt_event_date(ev.get("ex_dividend_date"), today)
     pay_str, pay_delta = _fmt_event_date(ev.get("dividend_date"), today)
 
     warnings = []
-    for label, ts in (
-        ("Trimestrale", ev.get("earnings_date")),
-        ("Ex-dividend", ev.get("ex_dividend_date")),
-    ):
-        if ts is not None and not pd.isna(ts):
-            d = int((ts - today).days)
-            if 0 <= d <= 10:
-                warnings.append(f"{label} tra {d}gg ({ts.strftime('%Y-%m-%d')})")
+    ed_ts = ev.get("earnings_date")
+    if ed_ts is not None and not pd.isna(ed_ts):
+        d = int((ed_ts - today).days)
+        if 0 <= d <= 10:
+            warnings.append(f"Trimestrale tra {d}gg ({ed_ts.strftime('%d/%m/%Y')})")
 
     with st.expander("Eventi finanziari (calendario)", expanded=False):
-        e1, e2, e3 = st.columns(3)
+        e1, e2 = st.columns(2)
         e1.metric("Prossima trimestrale", ed_str, ed_delta)
-        e2.metric("Ex-dividend", ex_str, ex_delta)
-        e3.metric("Pagamento dividendo", pay_str, pay_delta)
+        e2.metric("Pagamento dividendo", pay_str, pay_delta)
 
         if warnings:
             st.warning(
                 "Attenzione: " + " · ".join(warnings)
                 + ". Gli analoghi kNN e i livelli tecnici possono reagire con gap o maggiore volatilità."
             )
-        st.caption("Fonte: Yahoo Finance calendar (cache 12h). Su alcuni titoli europei le date possono risultare N/D.")
+        st.caption(
+            "Fonte: Yahoo Finance calendar (cache 12h, formato GG/MM/AAAA). "
+            "Su alcuni titoli europei le date possono risultare N/D."
+        )
 
 
 def build_seasonal_window_table(
