@@ -994,6 +994,99 @@ def fetch_seasonal_history(ticker: str, period: str = "10y") -> pd.DataFrame:
     return fetch_price_history(ticker, period)
 
 
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def fetch_financial_events(ticker: str) -> dict:
+    """Recupera prossime date utili e dividendi da yfinance (cache 12h)."""
+    out = {
+        "earnings_date": None,
+        "ex_dividend_date": None,
+        "dividend_date": None,
+        "source": "none",
+    }
+    try:
+        tkr = yf.Ticker(ticker)
+        cal = tkr.calendar
+        if isinstance(cal, dict):
+            ed = cal.get("Earnings Date")
+            if isinstance(ed, (list, tuple)) and ed:
+                out["earnings_date"] = pd.to_datetime(ed[0], errors="coerce")
+            elif ed is not None:
+                out["earnings_date"] = pd.to_datetime(ed, errors="coerce")
+            out["ex_dividend_date"] = pd.to_datetime(cal.get("Ex-Dividend Date"), errors="coerce")
+            out["dividend_date"] = pd.to_datetime(cal.get("Dividend Date"), errors="coerce")
+            out["source"] = "calendar"
+        elif isinstance(cal, pd.DataFrame) and not cal.empty:
+            for key, target in (
+                ("Earnings Date", "earnings_date"),
+                ("Ex-Dividend Date", "ex_dividend_date"),
+                ("Dividend Date", "dividend_date"),
+            ):
+                if key in cal.index:
+                    val = cal.loc[key].dropna()
+                    if not val.empty:
+                        out[target] = pd.to_datetime(val.iloc[0], errors="coerce")
+            out["source"] = "calendar"
+    except Exception:
+        pass
+
+    for k in ("earnings_date", "ex_dividend_date", "dividend_date"):
+        ts = out.get(k)
+        if ts is not None and not pd.isna(ts):
+            ts = pd.Timestamp(ts)
+            if getattr(ts, "tzinfo", None) is not None:
+                ts = ts.tz_localize(None)
+            out[k] = ts.normalize()
+        else:
+            out[k] = None
+    return out
+
+
+def _fmt_event_date(ts: pd.Timestamp | None, today: pd.Timestamp) -> tuple[str, str | None]:
+    if ts is None or pd.isna(ts):
+        return "N/D", None
+    delta_days = int((ts - today).days)
+    date_str = ts.strftime("%Y-%m-%d")
+    if delta_days == 0:
+        return date_str, "oggi"
+    if delta_days > 0:
+        return date_str, f"tra {delta_days}gg"
+    return date_str, f"{abs(delta_days)}gg fa"
+
+
+def render_financial_events_box(selected_ticker: str):
+    """Mostra prossime date utili e dividendi nel Dettaglio Titolo con avviso se entro 10 giorni."""
+    ev = fetch_financial_events(selected_ticker)
+    today = pd.Timestamp.today().normalize()
+
+    ed_str, ed_delta = _fmt_event_date(ev.get("earnings_date"), today)
+    ex_str, ex_delta = _fmt_event_date(ev.get("ex_dividend_date"), today)
+    pay_str, pay_delta = _fmt_event_date(ev.get("dividend_date"), today)
+
+    warnings = []
+    for label, ts in (
+        ("Trimestrale", ev.get("earnings_date")),
+        ("Ex-dividend", ev.get("ex_dividend_date")),
+    ):
+        if ts is not None and not pd.isna(ts):
+            d = int((ts - today).days)
+            if 0 <= d <= 10:
+                warnings.append(f"{label} tra {d}gg ({ts.strftime('%Y-%m-%d')})")
+
+    with st.expander("Eventi finanziari (calendario)", expanded=False):
+        e1, e2, e3 = st.columns(3)
+        e1.metric("Prossima trimestrale", ed_str, ed_delta)
+        e2.metric("Ex-dividend", ex_str, ex_delta)
+        e3.metric("Pagamento dividendo", pay_str, pay_delta)
+
+        if warnings:
+            st.warning(
+                "Attenzione: " + " · ".join(warnings)
+                + ". Gli analoghi kNN e i livelli tecnici possono reagire con gap o maggiore volatilità."
+            )
+        st.caption("Fonte: Yahoo Finance calendar (cache 12h). Su alcuni titoli europei le date possono risultare N/D.")
+
+
 def build_seasonal_window_table(
     price_df: pd.DataFrame,
     window_days: int = 15,
@@ -1659,6 +1752,8 @@ def render_price_and_analogs_detail(
         context_df=context_df,
         include_sp500_benchmark=include_sp500_benchmark,
     )
+
+    render_financial_events_box(selected_ticker)
 
     render_daily_returns_20d_expander(
         section_key=section_key,
@@ -3140,7 +3235,7 @@ def render_sell_portfolio_tab():
 # --- SIDEBAR & HEADER ---
 with st.sidebar:
     st.markdown("### Gestione dati")
-    st.caption("Valutazioni in cache 3h, prezzi e analoghi 1h.")
+    st.caption("Valutazioni in cache 3h, prezzi e analoghi 1h, eventi 12h.")
     if st.button("Svuota cache dati", width="stretch", key="sidebar_clear_cache"):
         st.cache_data.clear()
         st.session_state.pop("_fv_failed_cache", None)
