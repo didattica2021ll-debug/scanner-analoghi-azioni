@@ -2256,7 +2256,11 @@ def render_asset_tab(
         )
         with st.expander(expander_flt_title, expanded=False):
             st.caption("Preset rapidi oppure personalizza i singoli filtri qui sotto.")
-            pr1, pr2, pr3, pr4 = st.columns([1.2, 1.2, 1.2, 2.4])
+            custom_open_key = f"{section_key}_show_custom_sliders"
+            if custom_open_key not in st.session_state:
+                st.session_state[custom_open_key] = False
+
+            pr1, pr2, pr3, pr4 = st.columns([1.2, 1.2, 1.2, 1.2])
             with pr1:
                 if st.button("Reset default", width="stretch", key=f"{section_key}_preset_def"):
                     _apply_filter_preset(section_key, mercati_disponibili, "default")
@@ -2268,6 +2272,17 @@ def render_asset_tab(
             with pr3:
                 if st.button("Mostra tutti", width="stretch", key=f"{section_key}_preset_all"):
                     _apply_filter_preset(section_key, mercati_disponibili, "tutti")
+                    st.rerun()
+            with pr4:
+                btn_type = "primary" if st.session_state[custom_open_key] else "secondary"
+                if st.button(
+                    "Personalizza",
+                    type=btn_type,
+                    width="stretch",
+                    key=f"{section_key}_preset_custom",
+                    help="Mostra o nascondi i cursori per Prob. minima, Dist. Media e Rischio P10.",
+                ):
+                    st.session_state[custom_open_key] = not st.session_state[custom_open_key]
                     st.rerun()
 
             f_top1, f_top2, f_top3, f_top4, f_top5 = st.columns([1, 1, 1, 1, 1])
@@ -2308,25 +2323,30 @@ def render_asset_tab(
                     key=f"{section_key}_flt_val",
                 )
 
-            f_bot1, f_bot2, f_bot3 = st.columns([1, 1, 1])
-            with f_bot1:
-                min_prob = st.slider(
-                    f"Prob. minima >= +{t_active:.1f}% (%)",
-                    0, 90, step=5,
-                    key=f"{section_key}_min_prob",
-                )
-            with f_bot2:
-                max_dist = st.slider(
-                    "Dist. Media massima",
-                    0.5, 5.0, step=0.1,
-                    key=f"{section_key}_max_dist",
-                )
-            with f_bot3:
-                min_p10 = st.slider(
-                    "Rischio P10 minimo (%)",
-                    -50, 0, step=2,
-                    key=f"{section_key}_min_p10",
-                )
+            if st.session_state[custom_open_key]:
+                f_bot1, f_bot2, f_bot3 = st.columns([1, 1, 1])
+                with f_bot1:
+                    min_prob = st.slider(
+                        f"Prob. minima >= +{t_active:.1f}% (%)",
+                        0, 90, step=5,
+                        key=f"{section_key}_min_prob",
+                    )
+                with f_bot2:
+                    max_dist = st.slider(
+                        "Dist. Media massima",
+                        0.5, 5.0, step=0.1,
+                        key=f"{section_key}_max_dist",
+                    )
+                with f_bot3:
+                    min_p10 = st.slider(
+                        "Rischio P10 minimo (%)",
+                        -50, 0, step=2,
+                        key=f"{section_key}_min_p10",
+                    )
+            else:
+                min_prob = st.session_state[f"{section_key}_min_prob"]
+                max_dist = st.session_state[f"{section_key}_max_dist"]
+                min_p10 = st.session_state[f"{section_key}_min_p10"]
 
         search_col1, search_col2 = st.columns([2.5, 1.5])
         with search_col1:
