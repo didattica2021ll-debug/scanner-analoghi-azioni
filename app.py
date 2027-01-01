@@ -2035,23 +2035,29 @@ def render_asset_tab(
                 mercati_selezionati = []
 
         with p_col2:
-            horizon_days = st.slider(
-                "Periodo (giorni: 5–250)",
-                min_value=5,
-                max_value=250,
-                value=max(5, min(250, round(default_horizon / 5) * 5)),
-                step=5,
+            horizon_opts = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 250]
+            h_default = max(5, min(250, round(default_horizon / 5) * 5))
+            if h_default not in horizon_opts:
+                h_default = min(horizon_opts, key=lambda x: abs(x - h_default))
+            horizon_days = st.selectbox(
+                "Periodo (giorni)",
+                options=horizon_opts,
+                index=horizon_opts.index(h_default),
+                format_func=lambda x: f"{x} gg",
                 key=f"{section_key}_horizon",
                 help="Orizzonte temporale futuro in sedute di borsa su cui vengono misurati i rendimenti degli analoghi.",
             )
 
         with p_col3:
-            target_ret_pct = st.slider(
+            target_opts = [1.0, 2.0, 3.0, 5.0, 7.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0]
+            t_default = float(default_target_ret)
+            if t_default not in target_opts:
+                t_default = min(target_opts, key=lambda x: abs(x - t_default))
+            target_ret_pct = st.selectbox(
                 "Rendimento atteso (+%)",
-                min_value=1.0,
-                max_value=50.0,
-                value=float(default_target_ret),
-                step=1.0,
+                options=target_opts,
+                index=target_opts.index(t_default),
+                format_func=lambda x: f"+{x:.0f}%" if float(x).is_integer() else f"+{x:.1f}%",
                 key=f"{section_key}_target_ret",
                 help="Soglia minima di rendimento futuro per considerare 'centrato' il target in ciascun episodio storico.",
             )
@@ -2068,12 +2074,11 @@ def render_asset_tab(
             )
 
         with p_col5:
-            k_neighbors = st.slider(
+            k_opts = [10, 15, 20, 25, 30, 40, 50, 60]
+            k_neighbors = st.selectbox(
                 "Analoghi (k)",
-                min_value=10,
-                max_value=60,
-                value=30,
-                step=5,
+                options=k_opts,
+                index=k_opts.index(30),
                 key=f"{section_key}_k",
                 help="Numero di episodi passati più simili (kNN): valori più bassi sono più locali, valori più alti stabilizzano le medie.",
             )
@@ -3038,13 +3043,33 @@ def render_sell_portfolio_tab():
     ):
         p1, p2, p3, p4 = st.columns([1.3, 1.3, 1.1, 1.3])
         with p1:
-            horizon_days = st.slider("Orizzonte (giorni)", 5, 250, 15, step=5, key="sell_horizon")
+            horizon_opts_sell = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 250]
+            horizon_days = st.selectbox(
+                "Orizzonte (giorni)",
+                options=horizon_opts_sell,
+                index=horizon_opts_sell.index(15),
+                format_func=lambda x: f"{x} gg",
+                key="sell_horizon",
+            )
         with p2:
-            target_ret_pct = st.slider("Soglia riferimento (+%)", 0.5, 50.0, 10.0, step=0.5, key="sell_target")
+            target_opts_sell = [1.0, 2.0, 3.0, 5.0, 7.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0]
+            target_ret_pct = st.selectbox(
+                "Soglia riferimento (+%)",
+                options=target_opts_sell,
+                index=target_opts_sell.index(10.0),
+                format_func=lambda x: f"+{x:.0f}%" if float(x).is_integer() else f"+{x:.1f}%",
+                key="sell_target",
+            )
         with p3:
             period = st.selectbox("Storico", ["1y", "2y", "3y", "5y", "10y"], index=3, key="sell_period")
         with p4:
-            k_neighbors = st.slider("Analoghi (k)", 10, 60, 30, step=5, key="sell_k")
+            k_opts_sell = [10, 15, 20, 25, 30, 40, 50, 60]
+            k_neighbors = st.selectbox(
+                "Analoghi (k)",
+                options=k_opts_sell,
+                index=k_opts_sell.index(30),
+                key="sell_k",
+            )
 
         default_sell_sp500 = bool(
             st.session_state.get("azioni_scan_state", {}).get("sp500_bench", False)
