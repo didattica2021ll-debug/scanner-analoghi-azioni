@@ -1993,7 +1993,11 @@ def render_asset_tab(
     state_key = f"{section_key}_scan_state"
     has_scan = state_key in st.session_state and bool(st.session_state[state_key].get("tickers"))
 
-    with st.expander("Parametri e paniere", expanded=not has_scan):
+    exp_open_key = f"{section_key}_params_expanded"
+    if exp_open_key not in st.session_state:
+        st.session_state[exp_open_key] = not has_scan
+
+    with st.expander("Parametri e paniere", expanded=st.session_state[exp_open_key]):
         p_col1, p_col2, p_col3, p_col4, p_col5 = st.columns([2.2, 1.4, 1.3, 1.0, 1.1])
 
         with p_col1:
@@ -2139,6 +2143,8 @@ def render_asset_tab(
             "target_ret": target_ret_pct,
             "sp500_bench": bool(include_sp500_bench),
         }
+        st.session_state[exp_open_key] = False
+        st.rerun()
 
     if state_key in st.session_state and st.session_state[state_key]["tickers"]:
         cfg = st.session_state[state_key]
