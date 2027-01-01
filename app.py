@@ -994,7 +994,6 @@ def fetch_seasonal_history(ticker: str, period: str = "10y") -> pd.DataFrame:
     return fetch_price_history(ticker, period)
 
 
-
 @st.cache_data(ttl=43200, show_spinner=False)
 def fetch_financial_events(ticker: str) -> dict:
     """Recupera prossime date utili e dividendi da yfinance (cache 12h)."""
@@ -2280,50 +2279,50 @@ def render_asset_tab(
                     type=btn_type,
                     width="stretch",
                     key=f"{section_key}_preset_custom",
-                    help="Mostra o nascondi i cursori per Prob. minima, Dist. Media e Rischio P10.",
+                    help="Mostra o nascondi tutti i filtri personalizzabili (Mercato, Sintesi, Qualità Match, Profilo Rischio, Valutazione FV e cursori).",
                 ):
                     st.session_state[custom_open_key] = not st.session_state[custom_open_key]
                     st.rerun()
 
-            f_top1, f_top2, f_top3, f_top4, f_top5 = st.columns([1, 1, 1, 1, 1])
             qualita_disponibili = ["Alta", "Media", "Bassa"]
             rischio_disponibili = ["Basso", "Medio", "Alto"]
             sintesi_disponibili = ["Favorevole", "Da valutare", "Cautela"]
             val_disponibili = ["Sottovalutata", "In linea", "Sopravvalutata", "N/D"]
 
-            with f_top1:
-                filtro_mercati = st.multiselect(
-                    "Mercato",
-                    options=mercati_disponibili,
-                    key=merc_flt_key,
-                    help="Filtra per paniere o listino di provenienza (es. FTSE MIB, CAC 40, S&P 500).",
-                )
-            with f_top2:
-                filtro_sintesi = st.multiselect(
-                    "Sintesi",
-                    options=sintesi_disponibili,
-                    key=f"{section_key}_flt_sintesi",
-                )
-            with f_top3:
-                filtro_qualita = st.multiselect(
-                    "Qualità Match",
-                    options=qualita_disponibili,
-                    key=f"{section_key}_flt_qual",
-                )
-            with f_top4:
-                filtro_rischio = st.multiselect(
-                    "Profilo Rischio",
-                    options=rischio_disponibili,
-                    key=f"{section_key}_flt_risk",
-                )
-            with f_top5:
-                filtro_val = st.multiselect(
-                    "Valutazione FV",
-                    options=val_disponibili,
-                    key=f"{section_key}_flt_val",
-                )
-
             if st.session_state[custom_open_key]:
+                f_top1, f_top2, f_top3, f_top4, f_top5 = st.columns([1, 1, 1, 1, 1])
+                with f_top1:
+                    filtro_mercati = st.multiselect(
+                        "Mercato",
+                        options=mercati_disponibili,
+                        key=merc_flt_key,
+                        help="Filtra per paniere o listino di provenienza (es. FTSE MIB, CAC 40, S&P 500).",
+                    )
+                with f_top2:
+                    filtro_sintesi = st.multiselect(
+                        "Sintesi",
+                        options=sintesi_disponibili,
+                        key=f"{section_key}_flt_sintesi",
+                    )
+                with f_top3:
+                    filtro_qualita = st.multiselect(
+                        "Qualità Match",
+                        options=qualita_disponibili,
+                        key=f"{section_key}_flt_qual",
+                    )
+                with f_top4:
+                    filtro_rischio = st.multiselect(
+                        "Profilo Rischio",
+                        options=rischio_disponibili,
+                        key=f"{section_key}_flt_risk",
+                    )
+                with f_top5:
+                    filtro_val = st.multiselect(
+                        "Valutazione FV",
+                        options=val_disponibili,
+                        key=f"{section_key}_flt_val",
+                    )
+
                 f_bot1, f_bot2, f_bot3 = st.columns([1, 1, 1])
                 with f_bot1:
                     min_prob = st.slider(
@@ -2344,6 +2343,11 @@ def render_asset_tab(
                         key=f"{section_key}_min_p10",
                     )
             else:
+                filtro_mercati = st.session_state[merc_flt_key]
+                filtro_sintesi = st.session_state[f"{section_key}_flt_sintesi"]
+                filtro_qualita = st.session_state[f"{section_key}_flt_qual"]
+                filtro_rischio = st.session_state[f"{section_key}_flt_risk"]
+                filtro_val = st.session_state[f"{section_key}_flt_val"]
                 min_prob = st.session_state[f"{section_key}_min_prob"]
                 max_dist = st.session_state[f"{section_key}_max_dist"]
                 min_p10 = st.session_state[f"{section_key}_min_p10"]
@@ -2552,7 +2556,6 @@ def compute_hybrid_bias(
     data_ok: bool = True,
 ) -> tuple[str, str, str]:
     """
-    Punto 1 + Punto 3:
     Combina il bias kNN con la struttura tecnica 60gg (Bias ibrido) e restituisce
     (bias_ibrido, allineamento_esplicito, nota_regime).
     """
@@ -2613,9 +2616,9 @@ def compute_price_structure_signal(
 ) -> dict:
     """
     Classifica la struttura tecnica recente del titolo in:
-    - Breakdown (📉 rottura ribassista sotto il supporto locale / minimo di periodo)
-    - Rialzista (📈 struttura sopra trend/supporto e breakout o momentum positivo)
-    - Neutro (― consolidamento / fascia laterale o dati insufficienti)
+    - Breakdown (rottura ribassista sotto il supporto locale / minimo di periodo)
+    - Rialzista (struttura sopra trend/supporto e breakout o momentum positivo)
+    - Neutro (consolidamento / fascia laterale o dati insufficienti)
     """
     default_out = {
         "stato": "Neutro",
