@@ -48,35 +48,7 @@ st.markdown(
     .stButton > button {
         margin-top: 0.15rem;
     }
-    .st-key-azioni_star_btn,
-    .st-key-etf_star_btn,
-    [class*="st-key-azioni_star_btn_"],
-    [class*="st-key-etf_star_btn_"] {
-        display: flex;
-        justify-content: flex-start;
-        align-items: center;
-    }
-    [class*="st-key-azioni_star_btn_"] button,
-    [class*="st-key-etf_star_btn_"] button,
-    [class*="st-key-azioni_star_btn_"] button:hover,
-    [class*="st-key-etf_star_btn_"] button:focus,
-    [class*="st-key-azioni_star_btn_"] button:active,
-    [class*="st-key-etf_star_btn_"] button:focus-visible {
-        background: transparent !important;
-        border: none !important;
-        box-shadow: none !important;
-        padding: 0 2px !important;
-        min-height: 0 !important;
-        height: auto !important;
-        width: auto !important;
-        font-size: 1.55rem !important;
-        font-weight: 400 !important;
-        line-height: 1 !important;
-        color: #facc15 !important;
-        display: inline-flex !important;
-        align-items: center !important;
-        white-space: nowrap !important;
-    }
+
     [data-testid="stMetric"],
     .struct-card {
         background: rgba(30, 41, 59, 0.45);
@@ -2502,33 +2474,14 @@ def render_asset_tab(
                 if st.session_state.get(last_hdr_key) != selected_ticker or cb_hdr_key not in st.session_state:
                     st.session_state[last_hdr_key] = selected_ticker
                     st.session_state[cb_hdr_key] = selected_ticker in sell_set_hdr
-                in_pf_now = selected_ticker.upper() in set(get_sell_watchlist())
-                star_char = "★" if in_pf_now else "☆"
-                star_text = "nei preferiti" if in_pf_now else "aggiungi"
-                star_help = (
-                    "Rimuovi dai preferiti (portafoglio)"
-                    if in_pf_now
-                    else "Aggiungi ai preferiti (portafoglio)"
+                in_pf_now = selected_ticker.upper() in sell_set_hdr
+                cb_label = "già in portafoglio" if in_pf_now else "aggiungi in portafoglio"
+                st.checkbox(
+                    cb_label,
+                    key=cb_hdr_key,
+                    on_change=_toggle_portfolio_ticker,
+                    args=(selected_ticker, cb_hdr_key),
                 )
-                btn_col_star, btn_col_lbl = st.columns([0.55, 7.25], vertical_alignment="center")
-                with btn_col_star:
-                    star_clicked = st.button(
-                        star_char,
-                        key=f"{section_key}_star_btn_{selected_ticker}",
-                        type="tertiary",
-                        help=star_help,
-                    )
-                with btn_col_lbl:
-                    st.markdown(
-                        f"<span style='color:#cbd5e1;font-size:1.05rem;font-weight:600;white-space:nowrap;'>{star_text}</span>",
-                        unsafe_allow_html=True,
-                    )
-                if star_clicked:
-                    if in_pf_now:
-                        remove_from_sell_watchlist(selected_ticker)
-                    else:
-                        add_to_sell_watchlist(selected_ticker)
-                    st.rerun()
 
             nav_prev, nav_sel, nav_next = st.columns([1, 2.6, 1])
             with nav_prev:
