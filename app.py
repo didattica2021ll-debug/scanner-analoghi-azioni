@@ -2375,10 +2375,8 @@ def render_asset_tab(
         top_prob = f"{df_filtered.iloc[0][prob_col]}%" if not df_filtered.empty else "—"
         col3.metric("Miglior opportunità", top_ticker, top_prob)
 
-        sell_set_tbl = set(get_sell_watchlist())
         cols_display = [
             "Ticker",
-            "★",
             "Azienda",
             "Mercato",
             "Sintesi",
@@ -2394,7 +2392,6 @@ def render_asset_tab(
 
         column_config = {
             "Ticker": st.column_config.TextColumn("Ticker", width="small"),
-            "★": st.column_config.TextColumn("★", width="small", help="★ = già in portafoglio (Sell)"),
             "Azienda": st.column_config.TextColumn("Nome / Azienda", width="medium"),
             "Mercato": st.column_config.TextColumn("Mercato", width="small"),
             "Sintesi": st.column_config.TextColumn("Sintesi", width="small"),
@@ -2414,11 +2411,7 @@ def render_asset_tab(
             "Dist. Media": st.column_config.NumberColumn("Dist. Media", format="%.2f"),
         }
 
-        df_view_src = df_filtered.copy()
-        df_view_src["★"] = df_view_src["Ticker"].astype(str).str.upper().map(
-            lambda t: "★" if t in sell_set_tbl else "☆"
-        )
-        df_view = df_view_src[cols_display].copy()
+        df_view = df_filtered[cols_display].copy()
         df_view["Sintesi"] = df_view["Sintesi"].map(SINTESI_BADGE_MAP).fillna(df_view["Sintesi"])
         df_view["Profilo Rischio"] = df_view["Profilo Rischio"].map(RISK_BADGE_MAP).fillna(df_view["Profilo Rischio"])
         df_view["Qualità Match"] = df_view["Qualità Match"].map(RISK_BADGE_MAP).fillna(df_view["Qualità Match"])
@@ -2519,20 +2512,13 @@ def render_asset_tab(
                 if st.session_state.get(last_hdr_key) != selected_ticker or cb_hdr_key not in st.session_state:
                     st.session_state[last_hdr_key] = selected_ticker
                     st.session_state[cb_hdr_key] = selected_ticker in sell_set_hdr
-                in_pf_now = selected_ticker.upper() in set(get_sell_watchlist())
-                star_label = "★ In portafoglio" if in_pf_now else "☆ Aggiungi in portafoglio"
-                if st.button(
-                    star_label,
-                    key=f"{section_key}_star_btn_{selected_ticker}",
-                    type="primary" if in_pf_now else "secondary",
-                    width="stretch",
-                    help="Clicca per accendere/spegnere la stella e aggiungere/rimuovere dal portafoglio.",
-                ):
-                    if in_pf_now:
-                        remove_from_sell_watchlist(selected_ticker)
-                    else:
-                        add_to_sell_watchlist(selected_ticker)
-                    st.rerun()
+                st.checkbox(
+                    "Aggiungi in portafoglio",
+                    key=cb_hdr_key,
+                    on_change=_toggle_portfolio_ticker,
+                    args=(selected_ticker, cb_hdr_key),
+                    help="Aggiorna il portafoglio locale; ricorda di cliccare 'Salva' in Sell per sincronizzarlo.",
+                )
 
             render_price_and_analogs_detail(
                 section_key=section_key,
