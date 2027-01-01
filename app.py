@@ -48,6 +48,30 @@ st.markdown(
     .stButton > button {
         margin-top: 0.15rem;
     }
+    .st-key-azioni_star_btn,
+    .st-key-etf_star_btn,
+    [class*="st-key-azioni_star_btn_"],
+    [class*="st-key-etf_star_btn_"] {
+        display: flex;
+        justify-content: flex-end;
+    }
+    [class*="st-key-azioni_star_btn_"] button,
+    [class*="st-key-etf_star_btn_"] button,
+    [class*="st-key-azioni_star_btn_"] button:hover,
+    [class*="st-key-etf_star_btn_"] button:focus,
+    [class*="st-key-azioni_star_btn_"] button:active,
+    [class*="st-key-etf_star_btn_"] button:focus-visible {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 0 4px !important;
+        min-height: 0 !important;
+        height: auto !important;
+        width: auto !important;
+        font-size: 1.65rem !important;
+        line-height: 1 !important;
+        color: #facc15 !important;
+    }
     [data-testid="stMetric"],
     .struct-card {
         background: rgba(30, 41, 59, 0.45);
@@ -2460,7 +2484,7 @@ def render_asset_tab(
             detail_row = df_filtered.iloc[selected_idx]
             selected_ticker = str(detail_row["Ticker"])
 
-            title_col, pf_col = st.columns([3.4, 1.3], vertical_alignment="center")
+            title_col, pf_col = st.columns([8, 1], vertical_alignment="center")
             with title_col:
                 st.markdown("### Dettaglio Titolo")
             with pf_col:
@@ -2471,13 +2495,17 @@ def render_asset_tab(
                     st.session_state[last_hdr_key] = selected_ticker
                     st.session_state[cb_hdr_key] = selected_ticker in sell_set_hdr
                 in_pf_now = selected_ticker.upper() in set(get_sell_watchlist())
-                star_label = "★ Nei preferiti" if in_pf_now else "☆ Aggiungi a preferiti"
+                star_label = "★" if in_pf_now else "☆"
+                star_help = (
+                    "Rimuovi dai preferiti (portafoglio)"
+                    if in_pf_now
+                    else "Aggiungi ai preferiti (portafoglio)"
+                )
                 if st.button(
                     star_label,
                     key=f"{section_key}_star_btn_{selected_ticker}",
-                    type="primary" if in_pf_now else "secondary",
-                    width="stretch",
-                    help="Clicca per aggiungere/rimuovere il titolo dai preferiti (portafoglio).",
+                    type="tertiary",
+                    help=star_help,
                 ):
                     if in_pf_now:
                         remove_from_sell_watchlist(selected_ticker)
