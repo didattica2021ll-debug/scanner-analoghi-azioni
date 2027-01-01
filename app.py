@@ -69,7 +69,7 @@ st.markdown(
         min-height: 0 !important;
         height: auto !important;
         width: auto !important;
-        font-size: 2.25rem !important;
+        font-size: 1.55rem !important;
         font-weight: 400 !important;
         line-height: 1 !important;
         color: #facc15 !important;
