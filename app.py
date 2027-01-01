@@ -53,7 +53,8 @@ st.markdown(
     [class*="st-key-azioni_star_btn_"],
     [class*="st-key-etf_star_btn_"] {
         display: flex;
-        justify-content: flex-end;
+        justify-content: flex-start;
+        align-items: center;
     }
     [class*="st-key-azioni_star_btn_"] button,
     [class*="st-key-etf_star_btn_"] button,
@@ -64,13 +65,17 @@ st.markdown(
         background: transparent !important;
         border: none !important;
         box-shadow: none !important;
-        padding: 0 4px !important;
+        padding: 0 2px !important;
         min-height: 0 !important;
         height: auto !important;
         width: auto !important;
-        font-size: 1.65rem !important;
+        font-size: 2.25rem !important;
+        font-weight: 400 !important;
         line-height: 1 !important;
         color: #facc15 !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        white-space: nowrap !important;
     }
     [data-testid="stMetric"],
     .struct-card {
@@ -2484,9 +2489,12 @@ def render_asset_tab(
             detail_row = df_filtered.iloc[selected_idx]
             selected_ticker = str(detail_row["Ticker"])
 
-            title_col, pf_col = st.columns([8, 1], vertical_alignment="center")
+            title_col, pf_col = st.columns([2.2, 7.8], vertical_alignment="center")
             with title_col:
-                st.markdown("### Dettaglio Titolo")
+                st.markdown(
+                    "<h3 style='margin:0;padding:0;white-space:nowrap;'>Dettaglio Titolo</h3>",
+                    unsafe_allow_html=True,
+                )
             with pf_col:
                 sell_set_hdr = set(get_sell_watchlist())
                 cb_hdr_key = f"{section_key}_in_portfolio_{selected_ticker}"
@@ -2495,18 +2503,27 @@ def render_asset_tab(
                     st.session_state[last_hdr_key] = selected_ticker
                     st.session_state[cb_hdr_key] = selected_ticker in sell_set_hdr
                 in_pf_now = selected_ticker.upper() in set(get_sell_watchlist())
-                star_label = "★" if in_pf_now else "☆"
+                star_char = "★" if in_pf_now else "☆"
+                star_text = "nei preferiti" if in_pf_now else "aggiungi"
                 star_help = (
                     "Rimuovi dai preferiti (portafoglio)"
                     if in_pf_now
                     else "Aggiungi ai preferiti (portafoglio)"
                 )
-                if st.button(
-                    star_label,
-                    key=f"{section_key}_star_btn_{selected_ticker}",
-                    type="tertiary",
-                    help=star_help,
-                ):
+                btn_col_star, btn_col_lbl = st.columns([0.55, 7.25], vertical_alignment="center")
+                with btn_col_star:
+                    star_clicked = st.button(
+                        star_char,
+                        key=f"{section_key}_star_btn_{selected_ticker}",
+                        type="tertiary",
+                        help=star_help,
+                    )
+                with btn_col_lbl:
+                    st.markdown(
+                        f"<span style='color:#cbd5e1;font-size:1.05rem;font-weight:600;white-space:nowrap;'>{star_text}</span>",
+                        unsafe_allow_html=True,
+                    )
+                if star_clicked:
                     if in_pf_now:
                         remove_from_sell_watchlist(selected_ticker)
                     else:
